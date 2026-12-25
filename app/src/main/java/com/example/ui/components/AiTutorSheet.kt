@@ -20,7 +20,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.OfflineBolt
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.config.FeatureFlags
 import com.example.data.remote.AiTutorUiState
+import com.example.data.remote.ChatMessage
 import com.example.ui.theme.ClinicalTeal
 import com.example.ui.theme.ClinicalTealContainer
 import com.example.ui.theme.OnClinicalTealContainer
@@ -64,322 +67,162 @@ fun AiTutorBottomSheet(
     isProActive: Boolean,
     dailyUsedCount: Int,
     context: AiTutorSessionContext,
+    chatMessages: List<ChatMessage>,
     uiState: AiTutorUiState,
     onDismiss: () -> Unit,
-    onAsk: (prompt: String, deepMode: Boolean) -> Unit,
+    onClearChat: () -> Unit,
+    onAsk: (prompt: String, deepMode: Boolean, preferOffline: Boolean) -> Unit,
     onFlagResponse: (questionId: String, details: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var userInput by remember { mutableStateOf("") }
     var deepMode by remember { mutableStateOf(false) }
+    var preferOffline by remember { mutableStateOf(!isOnline) }
     var showFlagDialog by remember { mutableStateOf(false) }
 
-    val dailyCap = if (isProActive || FeatureFlags.ENABLE_PAID_GEMINI_TIER) {
-        FeatureFlags.PRO_DAILY_AI_LIMIT
-    } else {
-        FeatureFlags.FREE_DAILY_AI_LIMIT
-    }
+    val dailyCap = if (isProActive || FeatureFlags.ENABLE_PAID_GEMINI_TIER) FeatureFlags.PRO_DAILY_AI_LIMIT else FeatureFlags.FREE_DAILY_AI_LIMIT
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        modifier = Modifier.testTag("ai_tutor_sheet")
-    ) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, modifier = Modifier.testTag("ai_tutor_sheet")) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Column {
-                        Text(
-                            text = bi(isArabic, "الرفيق الصيدلاني الذكي", "PharmaPath AI Study Companion"),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = bi(isArabic, context.titleAr, context.titleEn),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text(bi(isArabic, "الشات الصيدلاني الهجين (أوفلاين + Gemini)", "Hybrid Pharmacist Study Chat"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(bi(isArabic, context.titleAr, context.titleEn), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("close_ai_tutor_button")
-                ) {
+                IconButton(onClick = onClearChat) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = bi(isArabic, "مسح المحادثة", "Clear chat"))
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.testTag("close_ai_tutor_button")) {
                     Icon(Icons.Default.Close, contentDescription = bi(isArabic, "إغلاق", "Close"))
                 }
             }
 
-            // Mandatory EU AI Act Art. 50 Transparency Badge + Daily Quota
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = ClinicalTealContainer,
-                border = BorderStroke(1.dp, ClinicalTeal.copy(alpha = 0.4f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            Surface(shape = RoundedCornerShape(10.dp), color = ClinicalTealContainer, border = BorderStroke(1.dp, ClinicalTeal.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
+                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = bi(
-                            isArabic,
-                            "رد مولَّد بالذكاء الاصطناعي للتعليم فقط · بدون تشخيص طبي",
-                            "AI-Generated Educational Explanation · Non-Diagnostic"
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = OnClinicalTealContainer,
-                        modifier = Modifier.weight(1f)
+                        bi(isArabic, "مساعد تعليمي غير تشخيصي (EU AI Act Art. 50) · بدون بيانات مرضى", "Educational Aid Only · Non-Diagnostic · Zero-PHI"),
+                        style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = OnClinicalTealContainer, modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "$dailyUsedCount/$dailyCap",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = OnClinicalTealContainer
-                    )
+                    Text("$dailyUsedCount/$dailyCap", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = OnClinicalTealContainer)
                 }
             }
 
-            // Fast vs Deep Clinical Mode selector
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // Hybrid Mode Chips
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
-                    selected = !deepMode,
-                    onClick = { deepMode = false },
-                    label = {
-                        Text(bi(isArabic, "سريع (Flash-Lite)", "Fast (Flash-Lite)"))
-                    },
+                    selected = preferOffline || !isOnline,
+                    onClick = { preferOffline = true },
+                    leadingIcon = { Icon(Icons.Default.OfflineBolt, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(bi(isArabic, "أوفلاين فوري (غير محدود)", "Instant Offline (Unlimited)")) },
+                    modifier = Modifier.testTag("ai_mode_offline_chip")
+                )
+                FilterChip(
+                    selected = !preferOffline && isOnline && !deepMode,
+                    onClick = { preferOffline = false; deepMode = false },
+                    enabled = isOnline,
+                    label = { Text(bi(isArabic, "Gemini سريع", "Gemini Fast")) },
                     modifier = Modifier.testTag("ai_mode_fast_chip")
                 )
                 FilterChip(
-                    selected = deepMode,
-                    onClick = { deepMode = true },
-                    leadingIcon = {
-                        Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(16.dp))
-                    },
-                    label = {
-                        Text(bi(isArabic, "تحليل سريري عميق", "Deep Clinical"))
-                    },
+                    selected = !preferOffline && isOnline && deepMode,
+                    onClick = { preferOffline = false; deepMode = true },
+                    enabled = isOnline,
+                    leadingIcon = { Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(bi(isArabic, "تحليل سريري عميق", "Deep Clinical")) },
                     modifier = Modifier.testTag("ai_mode_deep_chip")
                 )
             }
 
-            // Quick Study Prompts (1-tap cache-friendly)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+            // Quick Study Chips
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val presets = listOf(
-                    bi(isArabic, "اشرح ببساطة", "Explain simply") to
-                        bi(isArabic, "اشرح هذا السؤال والإجابة الصحيحة بأسلوب مبسط جداً", "Explain this question and the correct answer simply"),
-                    bi(isArabic, "لماذا بقية الخيارات خاطئة؟", "Why are distractors wrong?") to
-                        bi(isArabic, "لماذا الخيارات الثلاثة الأخرى خاطئة مقارنة بالإجابة الصحيحة؟", "Why are the other 3 distractors wrong compared to the correct answer?"),
-                    bi(isArabic, "قاعدة للحفظ (Mnemonic)", "Clinical Mnemonic") to
-                        bi(isArabic, "أعطني قاعدة ذهنية سريعة (Mnemonic) لتذكر هذه النقطة في الاختبار", "Give me a high-yield clinical mnemonic to remember this for the exam")
+                    bi(isArabic, "اشرح ببساطة", "Explain simply") to bi(isArabic, "اشرح هذا السؤال والإجابة الصحيحة بأسلوب مبسط", "Explain this question and answer simply"),
+                    bi(isArabic, "Lisinopril / SAR", "Lisinopril / SAR") to "Lisinopril",
+                    bi(isArabic, "فحص INR", "INR Lab") to "INR",
+                    bi(isArabic, "قاعدة للحفظ", "Mnemonic") to bi(isArabic, "أعطني قاعدة ذهنية سريعة لحفظ هذه النقطة", "Give me a high-yield clinical mnemonic")
                 )
                 presets.forEachIndexed { idx, (label, prompt) ->
-                    AssistChip(
-                        onClick = { onAsk(prompt, deepMode) },
-                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                        modifier = Modifier.testTag("ai_preset_chip_$idx")
-                    )
+                    AssistChip(onClick = { onAsk(prompt, deepMode, preferOffline) }, label = { Text(label, style = MaterialTheme.typography.labelMedium) }, modifier = Modifier.testTag("ai_preset_chip_$idx"))
                 }
             }
 
-            // Custom Prompt Input
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = userInput,
-                    onValueChange = { userInput = it },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("ai_prompt_input"),
-                    placeholder = {
-                        Text(
-                            bi(
-                                isArabic,
-                                "اسأل عن الآلية أو الجرعة أو التداخل (بدون بيانات مرضى)...",
-                                "Ask about mechanism, dosing, or interactions (No PHI)..."
-                            ),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    },
-                    singleLine = true
-                )
-                Button(
-                    onClick = {
-                        if (userInput.isNotBlank()) {
-                            onAsk(userInput, deepMode)
-                            userInput = ""
+            // Multi-turn Chat Thread
+            if (chatMessages.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    chatMessages.forEach { msg ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (msg.isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            )
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (msg.isUser) bi(isArabic, "أنت", "You") else msg.modelLabel.ifBlank { "Al-Adham Study Tutor" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    if (!msg.isUser) {
+                                        OutlinedButton(onClick = { showFlagDialog = true }, modifier = Modifier.testTag("flag_ai_response_button")) {
+                                            Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(bi(isArabic, "إبلاغ", "Flag"), style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                                Text(msg.text, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
-                    },
-                    enabled = userInput.isNotBlank() && uiState !is AiTutorUiState.Loading,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("ai_send_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = bi(isArabic, "إرسال", "Send"),
-                        modifier = Modifier.size(18.dp)
-                    )
+                    }
+                }
+            }
+
+            if (uiState is AiTutorUiState.Loading) {
+                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(bi(isArabic, "جاري استدعاء الرد الصيدلاني...", "Generating response..."), style = MaterialTheme.typography.bodySmall)
+                }
+            } else if (uiState is AiTutorUiState.Streaming) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("● ${uiState.modelLabel}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(uiState.text, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
 
             HorizontalDivider()
 
-            // Response Area
-            when (uiState) {
-                AiTutorUiState.Idle -> {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = if (isOnline) {
-                                bi(
-                                    isArabic,
-                                    "اختر أحد الأزرار السريعة أعلاه أو اكتب سؤالك الصيدلاني. يتم حفظ الإجابات في الكاش الذكي للرجوع إليها لاحقاً بدون إنترنت.",
-                                    "Tap a quick study prompt above or type your pharmacy question. Answers are semantically cached locally for instant offline reuse."
-                                )
-                            } else {
-                                bi(
-                                    isArabic,
-                                    "المعلم الذكي (Gemini) يعمل عند توفر الإنترنت فقط. في وضع أوفلاين الحالي، ستظهر الإجابات المحفوظة مسبقاً في الكاش المحلي أو الشرح المرجعي الثابت فقط.",
-                                    "Gemini AI Tutor requires an active internet connection. While offline, only previously cached responses or the pre-bundled static rationale are available."
-                                )
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(14.dp)
-                        )
-                    }
-                }
-
-                AiTutorUiState.Loading -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 20.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = bi(isArabic, "جاري استدعاء الشرح الصيدلاني...", "Preparing verified pharmacy explanation..."),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-
-                is AiTutorUiState.Streaming -> {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "● ${uiState.modelLabel}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = uiState.text,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = userInput,
+                    onValueChange = { userInput = it },
+                    modifier = Modifier.weight(1f).testTag("ai_prompt_input"),
+                    placeholder = { Text(bi(isArabic, "اسأل عن دواء، وصفة، فحص، أو SAR...", "Ask about drug, Rx, lab, or SAR..."), style = MaterialTheme.typography.bodySmall) },
+                    singleLine = true
+                )
+                Button(
+                    onClick = {
+                        if (userInput.isNotBlank()) {
+                            onAsk(userInput, deepMode, preferOffline)
+                            userInput = ""
                         }
-                    }
-                }
-
-                is AiTutorUiState.Success -> {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("ai_response_card")
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = uiState.modelLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                OutlinedButton(
-                                    onClick = { showFlagDialog = true },
-                                    modifier = Modifier.testTag("flag_ai_response_button")
-                                ) {
-                                    Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = bi(isArabic, "إبلاغ عن خطأ", "Flag AI"),
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            }
-                            Text(
-                                text = uiState.text,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    }
-                }
-
-                is AiTutorUiState.Error -> {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = uiState.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            if (!uiState.offlineFallbackText.isNullOrBlank()) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.25f))
-                                Text(
-                                    text = uiState.offlineFallbackText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            }
-                        }
-                    }
+                    },
+                    enabled = userInput.isNotBlank() && uiState !is AiTutorUiState.Loading,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("ai_send_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = bi(isArabic, "إرسال", "Send"), modifier = Modifier.size(18.dp))
                 }
             }
 

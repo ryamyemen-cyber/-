@@ -483,7 +483,10 @@ fun ExamSimulatorSection(
                         }
 
                         item {
-                            val opts = listOf("A" to q.optionA, "B" to q.optionB, "C" to q.optionC, "D" to q.optionD)
+                            val opts = q.resolvedOptions().map { opt ->
+                                val label = if (isArabic && opt.ar.isNotBlank() && opt.ar != opt.en) "${opt.en}\n${opt.ar}" else opt.en.ifBlank { opt.ar }
+                                opt.key to label
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 opts.forEach { (key, text) ->
                                     val chosen = selectedAnswers[q.id] == key

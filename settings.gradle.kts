@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "PharmaPath"
+rootProject.name = "AlAdhamPharma"
 
 include(":app")

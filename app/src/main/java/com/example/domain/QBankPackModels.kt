@@ -1,6 +1,10 @@
 package com.example.domain
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 /**
  * Mandatory clinical content lifecycle:
@@ -31,6 +35,7 @@ data class QBankPackMetadata(
     val questionCount: Int,
     val chunkCount: Int,
     val status: String = ContentReviewStatus.PENDING_HUMAN_REVIEW,
+    val statusRevision: Int = 1,
     val sourceLicenseSummary: String,
     val contentSha256: String,
     val reviewedBy: String = "",
@@ -68,18 +73,89 @@ enum class SyncConflictResolution {
 }
 
 /**
- * Pure-Kotlin QBank Pack integrity, chunking, strict JSON validation, and conflict-resolution engine.
- * Zero Android framework dependencies so it runs identically on Android runtime and pure JVM unit tests.
+ * Pure-Kotlin QBank Pack integrity, chunking, strict JSON validation, GZIP import/export,
+ * and conflict-resolution engine.
  */
 object QBankPackEngine {
     const val SUPPORTED_SCHEMA_VERSION = 1
-    const val DEFAULT_CHUNK_SIZE = 25 // Keeps each Firestore chunk doc << 150 KB (well under 1 MiB limit)
-    private val VALID_KEYS = setOf("A", "B", "C", "D")
+    const val DEFAULT_CHUNK_SIZE = 25
+    private val VALID_4_KEYS = setOf("A", "B", "C", "D")
+    private val OPTION_LETTERS = listOf("A", "B", "C", "D", "E", "F", "G", "H", "I", "J")
     private val VALID_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{3,64}$")
 
     fun sha256Hex(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun gzipCompress(text: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        GZIPOutputStream(out).use { it.write(text.toByteArray(Charsets.UTF_8)) }
+        return out.toByteArray()
+    }
+
+    fun gunzipDecompress(bytes: ByteArray): String {
+        val input = ByteArrayInputStream(bytes)
+        return GZIPInputStream(input).bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
+
+    fun serializeOptionsJson(options: List<QuestionOption>): String {
+        val sb = StringBuilder("[")
+        options.forEachIndexed { idx, opt ->
+            if (idx > 0) sb.append(',')
+            sb.append("{\"k\":${jsonString(opt.key)},\"en\":${jsonString(opt.en)},\"ar\":${jsonString(opt.ar)}}")
+        }
+        sb.append("]")
+        return sb.toString()
+    }
+
+    fun parseOptionsJson(raw: String): List<QuestionOption> {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("[")) return emptyList()
+        val parsed = runCatching { SimpleJsonParser(trimmed).parseValue() as? List<*> }.getOrNull() ?: return emptyList()
+        return parsed.mapIndexedNotNull { idx, item ->
+            val map = item as? Map<*, *> ?: return@mapIndexedNotNull null
+            val key = (map["k"] as? String)?.trim()?.ifBlank { null } ?: OPTION_LETTERS.getOrElse(idx) { "O$idx" }
+            val en = (map["en"] as? String).orEmpty()
+            val ar = (map["ar"] as? String).orEmpty()
+            QuestionOption(key = key, en = en, ar = ar)
+        }
+    }
+
+    fun serializeCardsJson(cards: List<QuestionDetailCard>): String {
+        if (cards.isEmpty()) return ""
+        val sb = StringBuilder("[")
+        cards.forEachIndexed { idx, c ->
+            if (idx > 0) sb.append(',')
+            sb.append('{')
+            sb.append("\"name\":${jsonString(c.name)},")
+            sb.append("\"isCorrect\":${c.isCorrect},")
+            sb.append("\"f1l\":${jsonString(c.field1Label)},\"f1\":${jsonString(c.field1)},")
+            sb.append("\"f2l\":${jsonString(c.field2Label)},\"f2\":${jsonString(c.field2)},")
+            sb.append("\"f3l\":${jsonString(c.field3Label)},\"f3\":${jsonString(c.field3)}")
+            sb.append('}')
+        }
+        sb.append("]")
+        return sb.toString()
+    }
+
+    fun parseCardsJson(raw: String): List<QuestionDetailCard> {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("[")) return emptyList()
+        val parsed = runCatching { SimpleJsonParser(trimmed).parseValue() as? List<*> }.getOrNull() ?: return emptyList()
+        return parsed.mapNotNull { item ->
+            val m = item as? Map<*, *> ?: return@mapNotNull null
+            QuestionDetailCard(
+                name = (m["name"] as? String).orEmpty(),
+                isCorrect = (m["isCorrect"] as? Boolean) ?: false,
+                field1Label = ((m["f1l"] as? String) ?: (m["field1Label"] as? String)).orEmpty(),
+                field1 = ((m["f1"] as? String) ?: (m["field1"] as? String)).orEmpty(),
+                field2Label = ((m["f2l"] as? String) ?: (m["field2Label"] as? String)).orEmpty(),
+                field2 = ((m["f2"] as? String) ?: (m["field2"] as? String)).orEmpty(),
+                field3Label = ((m["f3l"] as? String) ?: (m["field3Label"] as? String)).orEmpty(),
+                field3 = ((m["f3"] as? String) ?: (m["field3"] as? String)).orEmpty()
+            )
+        }
     }
 
     /**
@@ -91,6 +167,8 @@ object QBankPackEngine {
         sb.append('[')
         sorted.forEachIndexed { idx, q ->
             if (idx > 0) sb.append(',')
+            val opts = q.resolvedOptions()
+            val optMap = opts.associateBy { it.key.uppercase() }
             sb.append('{')
             sb.append("\"schema_version\":$SUPPORTED_SCHEMA_VERSION,")
             sb.append("\"id\":${jsonString(q.id)},")
@@ -103,25 +181,35 @@ object QBankPackEngine {
             sb.append("\"has_calculation\":${q.hasCalculation},")
             sb.append("\"stem_en\":${jsonString(q.stemEn)},")
             sb.append("\"stem_ar_summary\":${jsonString(q.stemArSummary)},")
-            sb.append("\"options\":{")
-            sb.append("\"A\":${jsonString(q.optionA)},")
-            sb.append("\"B\":${jsonString(q.optionB)},")
-            sb.append("\"C\":${jsonString(q.optionC)},")
-            sb.append("\"D\":${jsonString(q.optionD)}")
-            sb.append("},")
+            if (opts.size == 4 && opts.all { it.ar.isBlank() } &&
+                optMap.keys.containsAll(VALID_4_KEYS)
+            ) {
+                sb.append("\"options\":{")
+                sb.append("\"A\":${jsonString(optMap["A"]?.en ?: q.optionA)},")
+                sb.append("\"B\":${jsonString(optMap["B"]?.en ?: q.optionB)},")
+                sb.append("\"C\":${jsonString(optMap["C"]?.en ?: q.optionC)},")
+                sb.append("\"D\":${jsonString(optMap["D"]?.en ?: q.optionD)}")
+                sb.append("},")
+            } else {
+                sb.append("\"options\":${serializeOptionsJson(opts)},")
+            }
             sb.append("\"correct_key\":${jsonString(q.correctKey.uppercase())},")
             sb.append("\"rationale_correct_en\":${jsonString(q.rationaleCorrectEn)},")
             sb.append("\"rationale_correct_ar\":${jsonString(q.rationaleCorrectAr)},")
             sb.append("\"distractor_analysis\":{")
-            val distractorEntries = listOf("A", "B", "C", "D").mapNotNull { k ->
-                q.distractorRationales[k]?.let { bt ->
-                    "\"$k\":{\"en\":${jsonString(bt.en)},\"ar\":${jsonString(bt.ar)}}"
+            val distractorEntries = opts.mapNotNull { o ->
+                q.distractorRationales[o.key]?.let { bt ->
+                    "\"${o.key}\":{\"en\":${jsonString(bt.en)},\"ar\":${jsonString(bt.ar)}}"
                 }
             }
             sb.append(distractorEntries.joinToString(","))
             sb.append("},")
             sb.append("\"evidence_quote\":${jsonString(q.evidenceQuote)},")
             sb.append("\"reference_citation\":${jsonString(q.referenceCitation)}")
+            if (q.source.isNotBlank()) sb.append(",\"source\":${jsonString(q.source)}")
+            if (q.hintAr.isNotBlank()) sb.append(",\"hint\":${jsonString(q.hintAr)}")
+            if (q.typoAlert.isNotBlank()) sb.append(",\"typo_alert\":${jsonString(q.typoAlert)}")
+            if (q.customDoorId.isNotBlank()) sb.append(",\"custom_door_id\":${jsonString(q.customDoorId)}")
             sb.append('}')
         }
         sb.append(']')
@@ -132,8 +220,12 @@ object QBankPackEngine {
         sha256Hex(serializeQuestionsCanonical(questions))
 
     /**
-     * Splits an approved pack into size-safe Firestore chunk documents with per-chunk SHA-256 checksums.
+     * Export questions into an Al-Adham Pharma compatible JSON backup string.
      */
+    fun exportQuestionsBackupJson(packName: String, questions: List<QuestionItem>): String {
+        return "{\"schema_version\":$SUPPORTED_SCHEMA_VERSION,\"packName\":${jsonString(packName)},\"questions\":${serializeQuestionsCanonical(questions)}}"
+    }
+
     fun splitIntoChunks(
         packId: String,
         packVersion: Int,
@@ -156,10 +248,6 @@ object QBankPackEngine {
         }
     }
 
-    /**
-     * Verifies every chunk's SHA-256, reassembles questions, checks schema & duplicate IDs,
-     * and validates the whole-pack SHA-256 against pack metadata BEFORE any local write occurs.
-     */
     fun verifyAndReassembleChunks(
         metadata: QBankPackMetadata,
         chunks: List<QBankPackChunk>
@@ -218,9 +306,6 @@ object QBankPackEngine {
         return Result.success(reassembled)
     }
 
-    /**
-     * Conflict-safe pack upgrade policy: never downgrade a newer local pack version with an older cloud copy.
-     */
     fun resolvePackUpgrade(
         localVersion: Int?,
         localSha256: String?,
@@ -236,9 +321,6 @@ object QBankPackEngine {
         }
     }
 
-    /**
-     * Conflict-safe user progress merge policy: never overwrite newer local study progress with stale cloud state.
-     */
     fun resolveProgressConflict(
         localUpdatedEpochMs: Long,
         cloudUpdatedEpochMs: Long,
@@ -256,7 +338,9 @@ object QBankPackEngine {
     }
 
     /**
-     * Strictly parses and validates a JSON batch (either raw JSON array [...] or envelope {"schema_version":1,"questions":[...]}).
+     * Strictly parses and validates BOTH:
+     * 1) Canonical envelope/array format (options: {"A":...,"B":...,"C":...,"D":...}, correct_key)
+     * 2) Al-Adham Pharma Backup format (uid, category, en, ar, options: [{"en":...,"ar":...}], correctIndex, summary, cards)
      * Always produces questions in PENDING_HUMAN_REVIEW status (NEVER auto-APPROVED).
      */
     fun parseAndValidateBatch(
@@ -345,7 +429,7 @@ object QBankPackEngine {
                 return@forEachIndexed
             }
 
-            val id = (obj["id"] as? String)?.trim().orEmpty()
+            val id = ((obj["id"] as? String) ?: (obj["uid"] as? String))?.trim().orEmpty()
             if (!VALID_ID_REGEX.matches(id)) {
                 errors.add("Item #$idx has invalid or missing 'id' ('$id').")
                 return@forEachIndexed
@@ -363,23 +447,71 @@ object QBankPackEngine {
                 return@forEachIndexed
             }
 
-            val stemEn = (obj["stem_en"] as? String)?.trim().orEmpty()
-            val rationaleEn = (obj["rationale_correct_en"] as? String)?.trim().orEmpty()
-            val correctKey = (obj["correct_key"] as? String)?.trim()?.uppercase().orEmpty()
-            val citation = (obj["reference_citation"] as? String)?.trim().orEmpty()
+            val stemEn = ((obj["stem_en"] as? String) ?: (obj["en"] as? String))?.trim().orEmpty()
+            val stemAr = ((obj["stem_ar_summary"] as? String) ?: (obj["ar"] as? String))?.trim().orEmpty()
+            val rationaleEn = ((obj["rationale_correct_en"] as? String) ?: (obj["summary"] as? String))?.trim().orEmpty()
+            val rationaleAr = ((obj["rationale_correct_ar"] as? String) ?: (obj["summary"] as? String))?.trim().orEmpty()
+            val source = (obj["source"] as? String)?.trim().orEmpty()
+            val citation = ((obj["reference_citation"] as? String) ?: source)?.trim().orEmpty()
 
-            if (stemEn.length < 10) errors.add("Item $id: missing or too short 'stem_en'.")
-            if (rationaleEn.length < 10) errors.add("Item $id: missing or too short 'rationale_correct_en'.")
-            if (correctKey !in VALID_KEYS) errors.add("Item $id: 'correct_key' must be A, B, C, or D (got '$correctKey').")
-            if (citation.length < 3) errors.add("Item $id: missing 'reference_citation' (required for clinical traceability).")
+            if (stemEn.length < 5 && stemAr.length < 5) {
+                errors.add("Item $id: missing or too short 'stem_en'.")
+            }
 
-            val optionsObj = obj["options"] as? Map<*, *>
-            val optA = (optionsObj?.get("A") as? String)?.trim().orEmpty()
-            val optB = (optionsObj?.get("B") as? String)?.trim().orEmpty()
-            val optC = (optionsObj?.get("C") as? String)?.trim().orEmpty()
-            val optD = (optionsObj?.get("D") as? String)?.trim().orEmpty()
-            if (optA.isBlank() || optB.isBlank() || optC.isBlank() || optD.isBlank()) {
-                errors.add("Item $id: all four options A, B, C, D are required.")
+            val rawOptions = obj["options"]
+            val parsedOptions: List<QuestionOption>
+            val correctKey: String
+
+            when (rawOptions) {
+                is Map<*, *> -> {
+                    val optA = (rawOptions["A"] as? String)?.trim().orEmpty()
+                    val optB = (rawOptions["B"] as? String)?.trim().orEmpty()
+                    val optC = (rawOptions["C"] as? String)?.trim().orEmpty()
+                    val optD = (rawOptions["D"] as? String)?.trim().orEmpty()
+                    if (optA.isBlank() || optB.isBlank() || optC.isBlank() || optD.isBlank()) {
+                        errors.add("Item $id: all four options A, B, C, D are required.")
+                    }
+                    correctKey = (obj["correct_key"] as? String)?.trim()?.uppercase().orEmpty()
+                    if (correctKey !in VALID_4_KEYS) {
+                        errors.add("Item $id: 'correct_key' must be A, B, C, or D (got '$correctKey').")
+                    }
+                    if (rationaleEn.length < 10) errors.add("Item $id: missing or too short 'rationale_correct_en'.")
+                    if (citation.length < 3) errors.add("Item $id: missing 'reference_citation' (required for clinical traceability).")
+                    parsedOptions = listOf(
+                        QuestionOption("A", optA),
+                        QuestionOption("B", optB),
+                        QuestionOption("C", optC),
+                        QuestionOption("D", optD)
+                    )
+                }
+                is List<*> -> {
+                    parsedOptions = rawOptions.mapIndexedNotNull { oIdx, item ->
+                        val m = item as? Map<*, *> ?: return@mapIndexedNotNull null
+                        val k = (m["k"] as? String)?.trim()?.ifBlank { null }
+                            ?: OPTION_LETTERS.getOrElse(oIdx) { "${oIdx + 1}" }
+                        val en = (m["en"] as? String)?.trim().orEmpty()
+                        val ar = (m["ar"] as? String)?.trim().orEmpty()
+                        if (en.isBlank() && ar.isBlank()) null else QuestionOption(k, en, ar)
+                    }
+                    if (parsedOptions.size < 2) {
+                        errors.add("Item $id: at least 2 options are required.")
+                    }
+                    val ckFromStr = (obj["correct_key"] as? String)?.trim()?.uppercase().orEmpty()
+                    val cIdx = (obj["correctIndex"] as? Number)?.toInt()
+                    correctKey = when {
+                        ckFromStr.isNotBlank() && parsedOptions.any { it.key.equals(ckFromStr, ignoreCase = true) } -> ckFromStr
+                        cIdx != null && cIdx in parsedOptions.indices -> parsedOptions[cIdx].key
+                        else -> ""
+                    }
+                    if (correctKey.isBlank()) {
+                        errors.add("Item $id: valid 'correct_key' or 'correctIndex' is required.")
+                    }
+                }
+                else -> {
+                    errors.add("Item $id: all four options A, B, C, D are required.")
+                    parsedOptions = emptyList()
+                    correctKey = ""
+                }
             }
 
             if (errors.any { it.startsWith("Item $id:") }) {
@@ -389,46 +521,67 @@ object QBankPackEngine {
             val distractorsMap = mutableMapOf<String, BilingualText>()
             val rawDistractors = obj["distractor_analysis"] as? Map<*, *>
             if (rawDistractors != null) {
-                for (k in listOf("A", "B", "C", "D")) {
-                    val dObj = rawDistractors[k] as? Map<*, *> ?: continue
+                for (opt in parsedOptions) {
+                    val dObj = rawDistractors[opt.key] as? Map<*, *> ?: continue
                     val dEn = (dObj["en"] as? String)?.trim().orEmpty()
                     val dAr = (dObj["ar"] as? String)?.trim().orEmpty()
                     if (dEn.isNotEmpty() || dAr.isNotEmpty()) {
-                        distractorsMap[k] = BilingualText(dEn, dAr)
+                        distractorsMap[opt.key] = BilingualText(dEn, dAr)
                     }
                 }
             }
 
+            val cardsList = (obj["cards"] as? List<*>)?.mapNotNull { rawCard ->
+                val c = rawCard as? Map<*, *> ?: return@mapNotNull null
+                QuestionDetailCard(
+                    name = (c["name"] as? String).orEmpty(),
+                    isCorrect = (c["isCorrect"] as? Boolean) ?: false,
+                    field1Label = (c["field1Label"] as? String).orEmpty(),
+                    field1 = (c["field1"] as? String).orEmpty(),
+                    field2Label = (c["field2Label"] as? String).orEmpty(),
+                    field2 = (c["field2"] as? String).orEmpty(),
+                    field3Label = (c["field3Label"] as? String).orEmpty(),
+                    field3 = (c["field3"] as? String).orEmpty()
+                )
+            }.orEmpty()
+
+            val subjRaw = (obj["subject"] as? String) ?: (obj["category"] as? String)
             val tracks = (obj["exam_tracks"] as? List<*>)
                 ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
-                ?.ifEmpty { listOf("YEMEN_SANAA", "KSA_SPLE") }
-                ?: listOf("YEMEN_SANAA", "KSA_SPLE")
+                ?.ifEmpty { defaultTracksForCategory(subjRaw) }
+                ?: defaultTracksForCategory(subjRaw)
 
             valid.add(
                 QuestionItem(
                     id = id,
-                    subject = AcademicSubject.fromId(obj["subject"] as? String),
+                    subject = AcademicSubject.fromId(subjRaw),
                     fipCluster = FipCluster.fromId(obj["fip_cluster"] as? String),
                     fipDomain = (obj["fip_domain"] as? String)?.trim()?.ifBlank { "2.4 Monitor medicines therapy" }
                         ?: "2.4 Monitor medicines therapy",
                     examTracks = tracks,
                     bloomLevel = (obj["bloom_level"] as? String)?.trim()?.ifBlank { "application" } ?: "application",
                     difficulty = (obj["difficulty"] as? String)?.trim()?.lowercase()?.takeIf { it in setOf("easy", "medium", "hard") } ?: "medium",
-                    hasCalculation = (obj["has_calculation"] as? Boolean) ?: false,
-                    stemEn = stemEn,
-                    stemArSummary = (obj["stem_ar_summary"] as? String)?.trim().orEmpty(),
-                    optionA = optA,
-                    optionB = optB,
-                    optionC = optC,
-                    optionD = optD,
+                    hasCalculation = (obj["has_calculation"] as? Boolean) ?: (subjRaw == "calculations"),
+                    stemEn = stemEn.ifBlank { stemAr },
+                    stemArSummary = stemAr,
+                    optionA = parsedOptions.getOrNull(0)?.en.orEmpty(),
+                    optionB = parsedOptions.getOrNull(1)?.en.orEmpty(),
+                    optionC = parsedOptions.getOrNull(2)?.en.orEmpty(),
+                    optionD = parsedOptions.getOrNull(3)?.en.orEmpty(),
                     correctKey = correctKey,
-                    rationaleCorrectEn = rationaleEn,
-                    rationaleCorrectAr = (obj["rationale_correct_ar"] as? String)?.trim().orEmpty(),
+                    rationaleCorrectEn = rationaleEn.ifBlank { rationaleAr },
+                    rationaleCorrectAr = rationaleAr.ifBlank { rationaleEn },
                     distractorRationales = distractorsMap,
                     evidenceQuote = (obj["evidence_quote"] as? String)?.trim().orEmpty(),
-                    referenceCitation = citation,
-                    // Mandatory gate: imported batches ALWAYS enter PENDING_HUMAN_REVIEW, never APPROVED!
-                    verificationStatus = ContentReviewStatus.PENDING_HUMAN_REVIEW
+                    referenceCitation = citation.ifBlank { "Al-Adham Pharma Verified Bank" },
+                    verificationStatus = ContentReviewStatus.PENDING_HUMAN_REVIEW,
+                    options = parsedOptions,
+                    displayNumber = (obj["displayNumber"] as? String).orEmpty(),
+                    source = source,
+                    hintAr = (obj["hint"] as? String).orEmpty(),
+                    typoAlert = ((obj["typo_alert"] as? String) ?: (obj["typoAlert"] as? String)).orEmpty(),
+                    cards = cardsList,
+                    customDoorId = (obj["custom_door_id"] as? String).orEmpty()
                 )
             )
         }
@@ -446,6 +599,15 @@ object QBankPackEngine {
             detectedSchemaVersion = detectedSchema,
             contentSha256 = checksum
         )
+    }
+
+    fun defaultTracksForCategory(category: String?): List<String> {
+        return when (category?.trim()?.lowercase()) {
+            "prometric_sa" -> listOf("KSA_SPLE", "QATAR_DHP", "UAE_DHA_PHARM")
+            "ethics_law", "law" -> listOf("YEMEN_SANAA", "YEMEN_ADEN", "KSA_SPLE")
+            "clinical", "clinical_pharmacy", "otc_cases" -> listOf("YEMEN_SANAA", "YEMEN_ADEN", "KSA_SPLE", "UAE_DHA_CLIN", "US_NAPLEX")
+            else -> listOf("YEMEN_SANAA", "YEMEN_ADEN", "KSA_SPLE")
+        }
     }
 
     private fun jsonString(value: String): String {
@@ -477,7 +639,7 @@ internal class SimpleJsonParser(private val text: String) {
     fun parseValue(): Any? {
         skipWs()
         if (pos >= text.length) throw IllegalArgumentException("Unexpected end of JSON")
-        val value = when (val c = text[pos]) {
+        return when (val c = text[pos]) {
             '{' -> parseObject()
             '[' -> parseArray()
             '"' -> parseString()
@@ -487,7 +649,6 @@ internal class SimpleJsonParser(private val text: String) {
             '-', in '0'..'9' -> parseNumber()
             else -> throw IllegalArgumentException("Unexpected char '$c' at index $pos")
         }
-        return value
     }
 
     private fun parseObject(): Map<String, Any?> {

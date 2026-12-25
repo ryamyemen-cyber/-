@@ -88,6 +88,7 @@ data class QBankPackDoc(
     val questionCount: Long = 0L,
     val chunkCount: Long = 1L,
     val status: String = "PENDING_HUMAN_REVIEW",
+    val statusRevision: Long = 1L,
     val sourceLicenseSummary: String = "",
     val contentSha256: String = "",
     val createdBy: String = "",
@@ -95,6 +96,20 @@ data class QBankPackDoc(
     val reviewNotes: String = "",
     @ServerTimestamp val reviewedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class QBankPackStatusDoc(
+    @DocumentId val id: String = "",
+    val packId: String = "",
+    val activeVersion: Long = 1L,
+    val status: String = "APPROVED",
+    val statusRevision: Long = 1L,
+    val reviewedBy: String = "",
+    val reviewNotes: String = "",
+    @ServerTimestamp val reviewedAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 

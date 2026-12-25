@@ -1,8 +1,13 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.data.local.CustomDoorEntity
 import com.example.data.local.LocalAiCacheEntity
 import com.example.data.local.PharmaDao
+import com.example.data.local.ReferenceEntryEntity
+import com.example.domain.OfflinePharmacistChatEngine
+import com.example.domain.QBankPackEngine
+import com.example.domain.QuestionItem
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -32,18 +37,33 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
 )
 
+data class ChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val modelLabel: String = "",
+    val fromCache: Boolean = false,
+    val isOfflineSynthesis: Boolean = false,
+    val timestampEpochMs: Long = System.currentTimeMillis()
+)
+
 sealed interface AiTutorUiState {
     data object Idle : AiTutorUiState
     data object Loading : AiTutorUiState
     data class Streaming(val text: String, val modelLabel: String) : AiTutorUiState
-    data class Success(val text: String, val modelLabel: String, val fromCache: Boolean) : AiTutorUiState
+    data class Success(
+        val text: String,
+        val modelLabel: String,
+        val fromCache: Boolean,
+        val isOfflineSynthesis: Boolean = false
+    ) : AiTutorUiState
     data class Error(val message: String, val offlineFallbackText: String? = null) : AiTutorUiState
 }
 
 /**
- * Bilingual AI Pharmacy Study Companion ("الرفيق الصيدلاني الذكي") powered by Firebase AI Logic.
- * - Strictly complies with FDA Jan 2026 Non-Device CDS & EU AI Act Art. 50 guardrails.
- * - 2-tier cost-saving Semantic Cache (Room local -> Firestore shared /aiCache -> Gemini).
+ * Hybrid Online/Offline Pharmacy Study Companion ("الرفيق الصيدلاني الذكي"):
+ * - Offline mode: deterministic synthesis from local QBank + Drug Families + Labs + Rx/LASA + Formulas + References.
+ * - Online mode: SHA-256 keyed 2-tier Semantic Cache (Room -> Firestore /aiCache -> Firebase AI Logic).
  * - Split-timeout failover between gemini-4-hydrogen (LOW) and gemini-3.5-flash-lite (MINIMAL).
  */
 class AiTutorRepository(
@@ -51,14 +71,13 @@ class AiTutorRepository(
     private val cloudSync: CloudSyncRepository
 ) {
     private val systemPromptText = """
-        You are "PharmaPath Study Companion" (الرفيق الصيدلاني الذكي), a strictly educational pharmacy licensure exam tutor.
+        You are "Al-Adham Pharma Study Companion" (الرفيق الصيدلاني الذكي - الأدهم فارما), a strictly educational pharmacy study tutor.
         MANDATORY SAFETY & REGULATORY GUARDRAILS (FDA Jan 2026 Non-Device CDS & EU AI Act Art. 50):
-        1. Act STRICTLY as an academic/educational pharmacy study tutor for students and licensure exam candidates.
-        2. NEVER diagnose, prescribe, or issue patient-specific treatment directives for real people.
-        3. If the user provides real personal patient identifiers (PHI: full names, national IDs, phone numbers, medical record numbers), immediately REFUSE to process the PHI and politely warn them never to enter real patient data.
-        4. Clearly explain clinical reasoning, mechanisms of action, formulas, and why distractors are wrong, citing the provided verified reference context transparently.
-        5. Reply clearly in the student's requested language (Modern Standard Arabic with clear English drug/medical terms preserved, or clean clinical English).
-        6. Keep explanations structured, concise, high-yield, and accurate.
+        1. Act STRICTLY as an academic/educational pharmacy study tutor for students, interns, and licensure candidates.
+        2. NEVER diagnose, prescribe, or issue patient-specific treatment directives for real individuals.
+        3. If the user provides real personal patient identifiers (PHI: full names, national IDs, phone numbers, medical record numbers), refuse to process the PHI and warn them not to enter real patient data.
+        4. Explain clinical reasoning, SAR, mechanisms of action, lab interpretations, Rx safety, formulas, and why distractors are wrong, citing verified pharmacology references transparently.
+        5. Reply clearly in the student's requested language (Modern Standard Arabic preserving exact English drug/medical terms, or clean clinical English).
     """.trimIndent()
 
     private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
@@ -73,12 +92,10 @@ class AiTutorRepository(
             }
         )
 
-    // Fast default model (lowest latency & optimal cost efficiency)
     private val fastModel by lazy {
         createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
     }
 
-    // Deep clinical reasoning model (paired with ThinkingLevel.LOW; never MINIMAL)
     private val deepModel by lazy {
         createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
     }
@@ -96,40 +113,76 @@ class AiTutorRepository(
         return false
     }
 
-    private fun sanitizeCacheKey(questionId: String, intent: String, lang: String): String {
-        val raw = "${questionId}_${intent.lowercase().take(40)}_$lang"
-        return raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(110)
-    }
-
-    fun askTutorStream(
+    /**
+     * Collision-free SHA-256 semantic cache key scoped by question version/context hash, language, and reasoning tier.
+     */
+    fun buildCacheKey(
         questionId: String,
         questionContext: String,
+        userPrompt: String,
+        language: String,
+        deepMode: Boolean
+    ): String {
+        val qHash12 = QBankPackEngine.sha256Hex(questionContext).take(12)
+        val normPrompt = userPrompt.trim().lowercase().replace(Regex("\\s+"), " ")
+        val tier = if (deepMode) "deep" else "fast"
+        return QBankPackEngine.sha256Hex("v2|$questionId|$qHash12|$language|$tier|$normPrompt")
+    }
+
+    fun askChatStream(
+        questionId: String,
+        questionItem: QuestionItem?,
+        questionContext: String,
         userQuestion: String,
+        chatHistory: List<ChatMessage>,
+        allQuestions: List<QuestionItem>,
+        references: List<ReferenceEntryEntity>,
+        customDoors: List<CustomDoorEntity>,
         language: String,
         deepMode: Boolean,
         isOnline: Boolean,
-        localFallbackRationale: String?
+        preferOffline: Boolean = false
     ): Flow<AiTutorUiState> = flow {
-        val normalizedIntent = userQuestion.trim().lowercase().replace(Regex("\\s+"), "_").take(60)
-        val cacheKey = sanitizeCacheKey(questionId, normalizedIntent, language)
+        val normalizedIntent = userQuestion.trim().lowercase().replace(Regex("\\s+"), " ").take(100)
+        val offlineAnswer = OfflinePharmacistChatEngine.answerOffline(
+            userPrompt = userQuestion,
+            questionContext = questionItem,
+            allQuestions = allQuestions,
+            references = references,
+            customDoors = customDoors,
+            language = language
+        )
 
-        // Tier 1A: Local Room Semantic Cache ($0, instant, works in Airplane Mode)
-        val localHit = dao.getCachedAiResponse(cacheKey)
-        if (localHit != null) {
-            emit(AiTutorUiState.Success(localHit.responseText, "${localHit.modelUsed} (Offline Cache)", fromCache = true))
+        if (preferOffline) {
+            emit(
+                AiTutorUiState.Success(
+                    text = offlineAnswer,
+                    modelLabel = "Al-Adham Offline Pharmacist Engine",
+                    fromCache = true,
+                    isOfflineSynthesis = true
+                )
+            )
             return@flow
         }
 
-        // Offline graceful fallback when no internet & not locally cached
+        val isSingleTurnForCache = chatHistory.size <= 1
+        val cacheKey = buildCacheKey(questionId, questionContext, userQuestion, language, deepMode)
+
+        if (isSingleTurnForCache) {
+            val localHit = dao.getCachedAiResponse(cacheKey)
+            if (localHit != null) {
+                emit(AiTutorUiState.Success(localHit.responseText, "${localHit.modelUsed} (Offline Cache)", fromCache = true))
+                return@flow
+            }
+        }
+
         if (!isOnline) {
             emit(
-                AiTutorUiState.Error(
-                    message = if (language == "ar") {
-                        "لا يوجد اتصال بالإنترنت حالياً. تم عرض الشرح المرجعي المحفوظ أوفلاين أدناه."
-                    } else {
-                        "You are currently offline. Showing the verified offline pre-bundled rationale below."
-                    },
-                    offlineFallbackText = localFallbackRationale
+                AiTutorUiState.Success(
+                    text = offlineAnswer,
+                    modelLabel = "Offline Pharmacist Synthesis (No Internet)",
+                    fromCache = true,
+                    isOfflineSynthesis = true
                 )
             )
             return@flow
@@ -137,34 +190,42 @@ class AiTutorRepository(
 
         emit(AiTutorUiState.Loading)
 
-        // Tier 1B: Shared Firestore Semantic Cache ($0 AI cost)
-        val cloudHit = cloudSync.getSharedAiCache(cacheKey)
-        if (cloudHit != null && cloudHit.responseText.isNotBlank()) {
-            dao.insertCachedAiResponse(
-                LocalAiCacheEntity(
-                    cacheKey = cacheKey,
-                    questionId = questionId,
-                    intent = normalizedIntent,
-                    language = language,
-                    responseText = cloudHit.responseText,
-                    modelUsed = cloudHit.modelUsed
+        if (isSingleTurnForCache) {
+            val cloudHit = cloudSync.getSharedAiCache(cacheKey)
+            if (cloudHit != null && cloudHit.responseText.isNotBlank()) {
+                dao.insertCachedAiResponse(
+                    LocalAiCacheEntity(
+                        cacheKey = cacheKey,
+                        questionId = questionId,
+                        intent = normalizedIntent,
+                        language = language,
+                        responseText = cloudHit.responseText,
+                        modelUsed = cloudHit.modelUsed
+                    )
                 )
-            )
-            emit(AiTutorUiState.Success(cloudHit.responseText, "${cloudHit.modelUsed} (Shared Cache)", fromCache = true))
-            return@flow
+                emit(AiTutorUiState.Success(cloudHit.responseText, "${cloudHit.modelUsed} (Shared Cache)", fromCache = true))
+                return@flow
+            }
         }
 
-        // Tier 2: Live Firebase AI Logic streaming call with split-timeout failover
         val langDirective = if (language == "ar") {
             "Answer in clear Modern Standard Arabic while preserving exact English drug and clinical terms."
         } else {
             "Answer in clear, high-yield clinical English."
+        }
+        val historyContext = chatHistory.takeLast(6).joinToString("\n") { msg ->
+            val speaker = if (msg.isUser) "Student" else "Tutor"
+            "$speaker: ${msg.text.take(500)}"
         }
         val fullPrompt = buildString {
             appendLine(langDirective)
             if (questionContext.isNotBlank()) {
                 appendLine("\n--- VERIFIED STUDY CONTEXT ---")
                 appendLine(questionContext)
+            }
+            if (historyContext.isNotBlank()) {
+                appendLine("\n--- RECENT CONVERSATION ---")
+                appendLine(historyContext)
             }
             appendLine("\n--- STUDENT QUESTION ---")
             appendLine(userQuestion.trim())
@@ -224,29 +285,30 @@ class AiTutorRepository(
             }
 
             if (finalText.isBlank()) {
-                emit(AiTutorUiState.Error("Model returned an empty response.", localFallbackRationale))
+                emit(AiTutorUiState.Success(offlineAnswer, "Offline Fallback", fromCache = true, isOfflineSynthesis = true))
             } else {
-                // Persist into both Local Room cache & Shared Firestore cache
-                dao.insertCachedAiResponse(
-                    LocalAiCacheEntity(
-                        cacheKey = cacheKey,
-                        questionId = questionId,
-                        intent = normalizedIntent,
-                        language = language,
-                        responseText = finalText,
-                        modelUsed = usedModel
+                if (isSingleTurnForCache) {
+                    dao.insertCachedAiResponse(
+                        LocalAiCacheEntity(
+                            cacheKey = cacheKey,
+                            questionId = questionId,
+                            intent = normalizedIntent,
+                            language = language,
+                            responseText = finalText,
+                            modelUsed = usedModel
+                        )
                     )
-                )
-                cloudSync.saveSharedAiCache(cacheKey, questionId, normalizedIntent, language, finalText, usedModel)
+                    cloudSync.saveSharedAiCache(cacheKey, questionId, normalizedIntent, language, finalText, usedModel)
+                }
                 emit(AiTutorUiState.Success(finalText, usedModel, fromCache = false))
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "AI Tutor timed out", e)
             emit(
                 AiTutorUiState.Error(
-                    if (language == "ar") "انتهت مهلة الاتصال بالرفيق الذكي. حاول مجدداً أو راجع الشرح المرجعي أدناه."
-                    else "AI Tutor timed out. Please try again or review the local rationale below.",
-                    localFallbackRationale
+                    if (language == "ar") "انتهت مهلة الاتصال بالرفيق الذكي. تم عرض الملخص المرجعي المحلي أدناه."
+                    else "AI Tutor timed out. Showing verified offline synthesis below.",
+                    offlineAnswer
                 )
             )
         } catch (e: CancellationException) {
@@ -256,9 +318,32 @@ class AiTutorRepository(
             emit(
                 AiTutorUiState.Error(
                     e.localizedMessage ?: "AI Companion request failed.",
-                    localFallbackRationale
+                    offlineAnswer
                 )
             )
         }
     }
+
+    fun askTutorStream(
+        questionId: String,
+        questionContext: String,
+        userQuestion: String,
+        language: String,
+        deepMode: Boolean,
+        isOnline: Boolean,
+        localFallbackRationale: String?
+    ): Flow<AiTutorUiState> = askChatStream(
+        questionId = questionId,
+        questionItem = null,
+        questionContext = questionContext.ifBlank { localFallbackRationale.orEmpty() },
+        userQuestion = userQuestion,
+        chatHistory = emptyList(),
+        allQuestions = emptyList(),
+        references = emptyList(),
+        customDoors = emptyList(),
+        language = language,
+        deepMode = deepMode,
+        isOnline = isOnline,
+        preferOffline = false
+    )
 }

@@ -107,9 +107,10 @@ service cloud.firestore {
              data.packVersion is int && data.packVersion >= 1 && data.packVersion <= 10000 &&
              data.schemaVersion is int && data.schemaVersion == 1 &&
              data.language in ['ar', 'en', 'bilingual'] &&
-             data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 2000 &&
-             data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 80 &&
+             data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 3000 &&
+             data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 120 &&
              data.status in ['DRAFT', 'PENDING_HUMAN_REVIEW', 'APPROVED', 'REJECTED', 'QUARANTINED'] &&
+             (!('statusRevision' in data) || (data.statusRevision is int && data.statusRevision >= 1)) &&
              data.sourceLicenseSummary is string && data.sourceLicenseSummary.size() >= 5 && data.sourceLicenseSummary.size() <= 500 &&
              isValidSha256(data.contentSha256) &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
@@ -118,7 +119,6 @@ service cloud.firestore {
              (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 1000)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time &&
-             // Mandatory human clinical review attestation when APPROVED, REJECTED, or QUARANTINED
              (
                !(data.status in ['APPROVED', 'REJECTED', 'QUARANTINED']) || (
                  'reviewedBy' in data && data.reviewedBy == request.auth.uid &&
@@ -128,11 +128,23 @@ service cloud.firestore {
              );
     }
 
-    function isValidQBankPackChunk(data, packId) {
+    function isValidQBankPackStatus(data, packId) {
+      return data.packId is string && data.packId == packId && isValidId(packId) &&
+             data.activeVersion is int && data.activeVersion >= 1 && data.activeVersion <= 10000 &&
+             data.status in ['APPROVED', 'REJECTED', 'QUARANTINED'] &&
+             data.statusRevision is int && data.statusRevision >= 1 &&
+             data.reviewedBy is string && data.reviewedBy == request.auth.uid &&
+             data.reviewNotes is string && data.reviewNotes.size() >= 5 && data.reviewNotes.size() <= 1000 &&
+             data.reviewedAt is timestamp && data.reviewedAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidQBankPackChunk(data, packId, expectedVersion) {
       return data.packId is string && data.packId == packId && isValidId(packId) &&
              data.packVersion is int && data.packVersion >= 1 && data.packVersion <= 10000 &&
+             ('v' + string(data.packVersion)) == expectedVersion &&
              data.schemaVersion is int && data.schemaVersion == 1 &&
-             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 80 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 120 &&
              data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 100 &&
              isValidSha256(data.chunkSha256) &&
              data.questionsJson is string && data.questionsJson.size() >= 20 && data.questionsJson.size() <= 700000 &&
@@ -140,6 +152,12 @@ service cloud.firestore {
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isPackActiveAndApproved(packId) {
+      return get(/databases/$(database)/documents/qbankPacks/$(packId)).data.status == 'APPROVED' &&
+             (!exists(/databases/$(database)/documents/qbankPackStatuses/$(packId)) ||
+              get(/databases/$(database)/documents/qbankPackStatuses/$(packId)).data.status == 'APPROVED');
     }
 
     // --- Admin Registry (Read own status only; immutable from client) ---
@@ -176,7 +194,6 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt && (
                          isAdmin() ||
-                         // Action A: Standard Study Progress Sync (cannot self-upgrade proPlan)
                          (
                            isOwner(userId) &&
                            incoming().proPlan == existing().proPlan &&
@@ -186,7 +203,6 @@ service cloud.firestore {
                              'fsrsDueCount', 'streakDays', 'mistakeIds', 'bookmarkedIds', 'updatedAt'
                            ])
                          ) ||
-                         // Action B: Atomic Voucher Redemption Sync (verified via getAfter on /vouchers/{code})
                          (
                            isOwner(userId) &&
                            'redeemedVoucherCode' in incoming() &&
@@ -240,7 +256,6 @@ service cloud.firestore {
 
     // --- 3. Single-Use Pro Activation Vouchers (/vouchers/{voucherId}) ---
     match /vouchers/{voucherId} {
-      // Exact code lookup allowed for signed-in users; listing strictly Admin only
       allow get: if isSignedIn() && isValidId(voucherId);
       allow list: if isAdmin();
 
@@ -265,7 +280,6 @@ service cloud.firestore {
                        incoming().durationDays == existing().durationDays &&
                        incoming().createdAt == existing().createdAt && (
                          isAdmin() ||
-                         // Single-use redemption action with terminal state lock (ACTIVE -> REDEEMED)
                          (
                            existing().status == 'ACTIVE' &&
                            incoming().status == 'REDEEMED' &&
@@ -283,7 +297,6 @@ service cloud.firestore {
 
     // --- 4. Shared Semantic AI Cache (/aiCache/{cacheKey}) ---
     match /aiCache/{cacheKey} {
-      // Exact normalized key lookup only (no list scraping)
       allow get: if isSignedIn() && isValidId(cacheKey);
       allow list: if false;
 
@@ -303,9 +316,41 @@ service cloud.firestore {
       allow update, delete: if isAdmin() && isValidId(cacheKey);
     }
 
-    // --- 5. Human-Reviewed Cloud QBank Packs (/qbankPacks/{packId}) ---
+    // --- 5. Isolated Pack Status & Optimistic Lock Revision (/qbankPackStatuses/{packId}) ---
+    match /qbankPackStatuses/{packId} {
+      allow get: if isSignedIn() && isValidId(packId) && (
+                    isAdmin() || existing().status == 'APPROVED'
+                  );
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(packId) &&
+                       incoming().statusRevision == 1 &&
+                       incoming().keys().hasAll([
+                         'packId', 'activeVersion', 'status', 'statusRevision',
+                         'reviewedBy', 'reviewNotes', 'reviewedAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'packId', 'activeVersion', 'status', 'statusRevision',
+                         'reviewedBy', 'reviewNotes', 'reviewedAt', 'updatedAt'
+                       ]) &&
+                       isValidQBankPackStatus(incoming(), packId);
+
+      allow update: if isAdmin() &&
+                       isValidId(packId) &&
+                       incoming().packId == existing().packId &&
+                       incoming().statusRevision == existing().statusRevision + 1 &&
+                       incoming().keys().hasOnly([
+                         'packId', 'activeVersion', 'status', 'statusRevision',
+                         'reviewedBy', 'reviewNotes', 'reviewedAt', 'updatedAt'
+                       ]) &&
+                       isValidQBankPackStatus(incoming(), packId);
+
+      allow delete: if isAdmin() && isValidId(packId);
+    }
+
+    // --- 6. Human-Reviewed Cloud QBank Packs (/qbankPacks/{packId}) ---
     match /qbankPacks/{packId} {
-      // Learners can read APPROVED packs ONLY; verified Admins can inspect all lifecycle states
       allow get: if isSignedIn() && isValidId(packId) && (
                     isAdmin() ||
                     existing().status == 'APPROVED'
@@ -316,7 +361,6 @@ service cloud.firestore {
                     resource.data.status == 'APPROVED'
                   );
 
-      // Strictly verified Admin only; server enforces reviewedBy == request.auth.uid & reviewNotes >= 5 on APPROVED
       allow create: if isAdmin() &&
                        isValidId(packId) &&
                        incoming().createdBy == request.auth.uid &&
@@ -328,7 +372,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'packId', 'titleEn', 'titleAr', 'country', 'examTrack', 'specialty', 'topic',
                          'packVersion', 'schemaVersion', 'language', 'questionCount', 'chunkCount',
-                         'status', 'sourceLicenseSummary', 'contentSha256', 'createdBy',
+                         'status', 'statusRevision', 'sourceLicenseSummary', 'contentSha256', 'createdBy',
                          'reviewedBy', 'reviewedAt', 'reviewNotes', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidQBankPack(incoming(), packId);
@@ -342,32 +386,33 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'packId', 'titleEn', 'titleAr', 'country', 'examTrack', 'specialty', 'topic',
                          'packVersion', 'schemaVersion', 'language', 'questionCount', 'chunkCount',
-                         'status', 'sourceLicenseSummary', 'contentSha256', 'createdBy',
+                         'status', 'statusRevision', 'sourceLicenseSummary', 'contentSha256', 'createdBy',
                          'reviewedBy', 'reviewedAt', 'reviewNotes', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidQBankPack(incoming(), packId);
 
       allow delete: if isAdmin() && isValidId(packId);
 
-      // --- 5B. Chunked Pack Payloads (/qbankPacks/{packId}/chunks/{chunkId}) ---
-      match /chunks/{chunkId} {
-        // Learners can ONLY read chunks belonging to an APPROVED parent pack AND marked APPROVED
-        allow get: if isSignedIn() && isValidId(packId) && isValidId(chunkId) && (
+      // --- 6B. Immutable Versioned Chunks (/qbankPacks/{packId}/versions/{versionId}/chunks/{chunkId}) ---
+      match /versions/{versionId}/chunks/{chunkId} {
+        allow get: if isSignedIn() && isValidId(packId) && isValidId(versionId) && isValidId(chunkId) && (
                       isAdmin() || (
                         existing().packStatus == 'APPROVED' &&
-                        get(/databases/$(database)/documents/qbankPacks/$(packId)).data.status == 'APPROVED'
+                        isPackActiveAndApproved(packId)
                       )
                     );
 
-        allow list: if isSignedIn() && isValidId(packId) && (
+        allow list: if isSignedIn() && isValidId(packId) && isValidId(versionId) && (
                       isAdmin() || (
                         resource.data.packStatus == 'APPROVED' &&
-                        get(/databases/$(database)/documents/qbankPacks/$(packId)).data.status == 'APPROVED'
+                        isPackActiveAndApproved(packId)
                       )
                     );
 
+        // Published chunks are IMMUTABLE (no updates; new pack revision creates new versioned chunks)
         allow create: if isAdmin() &&
                          isValidId(packId) &&
+                         isValidId(versionId) &&
                          isValidId(chunkId) &&
                          incoming().createdBy == request.auth.uid &&
                          incoming().keys().hasAll([
@@ -378,20 +423,10 @@ service cloud.firestore {
                            'packId', 'packVersion', 'schemaVersion', 'chunkIndex', 'questionCount',
                            'chunkSha256', 'questionsJson', 'packStatus', 'createdBy', 'createdAt', 'updatedAt'
                          ]) &&
-                         isValidQBankPackChunk(incoming(), packId);
+                         isValidQBankPackChunk(incoming(), packId, versionId);
 
-        allow update: if isAdmin() &&
-                         isValidId(packId) &&
-                         isValidId(chunkId) &&
-                         incoming().createdBy == existing().createdBy &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().keys().hasOnly([
-                           'packId', 'packVersion', 'schemaVersion', 'chunkIndex', 'questionCount',
-                           'chunkSha256', 'questionsJson', 'packStatus', 'createdBy', 'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidQBankPackChunk(incoming(), packId);
-
-        allow delete: if isAdmin() && isValidId(packId) && isValidId(chunkId);
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(packId) && isValidId(versionId) && isValidId(chunkId);
       }
     }
   }

@@ -1,6 +1,6 @@
 {
-  "name": "PharmaPath",
-  "description": "Offline-First Pharmacy Education, Licensure Exam Prep (Yemen, GCC & Global), Calculations Lab, FSRS-6 & Clinical Companion",
+  "name": "الأدهم فارما",
+  "description": "Al-Adham Pharma (الأدهم فارما) — Offline-First Pharmacy Atlas, Licensure QBank (2,363+ Bilingual MCQs for Yemen, SPLE & GCC), Clinical Lab, Prescription & LASA Reader, Calculations Engine, FSRS-6 & Hybrid AI Companion",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

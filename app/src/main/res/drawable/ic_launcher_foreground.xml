@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_pharmapath_logo_1796947018773"
+        android:drawable="@drawable/ic_adham_pharma_logo_1798217738031"
         android:gravity="center" />
 </layer-list>

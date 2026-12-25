@@ -10,11 +10,15 @@ import com.example.domain.BatchValidationReport
 import com.example.domain.ContentReviewStatus
 import com.example.domain.QBankPackEngine
 import com.example.domain.SeedQBank
+import com.example.domain.SupplementarySeedQBank
 
 @Database(
     entities = [
         QuestionEntity::class,
         QBankPackEntity::class,
+        QBankPackDraftEntity::class,
+        CustomDoorEntity::class,
+        ReferenceEntryEntity::class,
         FsrsCardEntity::class,
         ExamAttemptEntity::class,
         CalcAccuracyEntity::class,
@@ -22,7 +26,7 @@ import com.example.domain.SeedQBank
         LocalAiCacheEntity::class,
         SyncOutboxEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PharmaDatabase : RoomDatabase() {
@@ -32,10 +36,6 @@ abstract class PharmaDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: PharmaDatabase? = null
 
-        /**
-         * Non-destructive migration from v1 -> v2 preserving ALL existing questions,
-         * FSRS-6 progress, exam attempts, calculation stats, FEFO stock, AI cache, and outbox rows.
-         */
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE questions ADD COLUMN packId TEXT NOT NULL DEFAULT 'starter_core_v1'")
@@ -76,62 +76,206 @@ abstract class PharmaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration v2 -> v3 preserving ALL questions, FSRS-6 progress, exam attempts,
+         * calculations stats, FEFO stock, AI cache, and outbox rows while adding drafts, custom doors,
+         * medical references, and 2..N bilingual question fields.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE questions ADD COLUMN optionsJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE questions ADD COLUMN displayNumber TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE questions ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE questions ADD COLUMN hintAr TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE questions ADD COLUMN typoAlert TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE questions ADD COLUMN cardsJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE questions ADD COLUMN contentSha256 TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE questions ADD COLUMN updatedScientificBadge TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE questions ADD COLUMN customDoorId TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE qbank_packs ADD COLUMN statusRevision INTEGER NOT NULL DEFAULT 1")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS qbank_pack_drafts (
+                        draftId TEXT NOT NULL PRIMARY KEY,
+                        targetPackId TEXT NOT NULL,
+                        targetPackVersion INTEGER NOT NULL,
+                        titleEn TEXT NOT NULL,
+                        titleAr TEXT NOT NULL,
+                        country TEXT NOT NULL,
+                        examTrack TEXT NOT NULL,
+                        specialty TEXT NOT NULL,
+                        topic TEXT NOT NULL,
+                        schemaVersion INTEGER NOT NULL,
+                        language TEXT NOT NULL,
+                        questionCount INTEGER NOT NULL,
+                        chunkCount INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        sourceLicenseSummary TEXT NOT NULL,
+                        contentSha256 TEXT NOT NULL,
+                        stagedQuestionsJson TEXT NOT NULL,
+                        auditWarningsJson TEXT NOT NULL,
+                        reviewNotes TEXT NOT NULL,
+                        updatedAtEpochMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS custom_doors (
+                        doorId TEXT NOT NULL PRIMARY KEY,
+                        titleAr TEXT NOT NULL,
+                        titleEn TEXT NOT NULL,
+                        descriptionAr TEXT NOT NULL,
+                        descriptionEn TEXT NOT NULL,
+                        subjectId TEXT NOT NULL,
+                        iconKey TEXT NOT NULL,
+                        createdAtEpochMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS medical_references (
+                        refId TEXT NOT NULL PRIMARY KEY,
+                        subjectAr TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        descriptionAr TEXT NOT NULL,
+                        tag TEXT NOT NULL,
+                        isMissingAlert INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): PharmaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     PharmaDatabase::class.java,
                     "pharmapath_offline_v1.db"
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }
         }
 
         suspend fun ensureSeeded(db: PharmaDatabase) {
+            ensureSeeded(db, null)
+        }
+
+        suspend fun ensureSeeded(db: PharmaDatabase, context: Context?) {
             val dao = db.dao()
-            if (dao.getQuestionCount() == 0) {
+            val now = System.currentTimeMillis()
+
+            if (dao.getPackById("starter_core_v1") == null) {
                 val seedItems = SeedQBank.all
                 val checksum = QBankPackEngine.computePackChecksum(seedItems)
                 dao.commitVerifiedPackAtomic(
                     pack = QBankPackEntity(
                         packId = "starter_core_v1",
-                        titleEn = "PharmaPath Core Starter Pack (Yemen / GCC / Global)",
+                        titleEn = "Al-Adham Core Starter Pack (Yemen / GCC / Global)",
                         titleAr = "الحزمة التأسيسية الأساسية (اليمن والخليج والعالم)",
                         country = "GLOBAL_MENA",
                         examTrack = "MULTI_TRACK",
                         specialty = "Pharmacy Core",
-                        topic = "9 Academic Subjects",
+                        topic = "Academic Core",
                         packVersion = 1,
                         schemaVersion = QBankPackEngine.SUPPORTED_SCHEMA_VERSION,
                         language = "bilingual",
                         questionCount = seedItems.size,
                         chunkCount = 2,
                         status = ContentReviewStatus.APPROVED,
-                        sourceLicenseSummary = "OpenFDA / DailyMed (Public Domain) + WHO EML + StatPearls (CC BY 4.0) + Yemen Law 26/2002",
+                        sourceLicenseSummary = "OpenFDA / DailyMed + WHO EML + Yemen Law 26/2002",
                         contentSha256 = checksum,
                         reviewedBy = "system_verified_seed",
-                        reviewedAtEpochMs = System.currentTimeMillis(),
+                        reviewedAtEpochMs = now,
                         reviewNotes = "Pre-bundled verified starter pack",
-                        lastSyncedEpochMs = System.currentTimeMillis()
+                        lastSyncedEpochMs = now
                     ),
-                    approvedQuestions = seedItems.map { QuestionEntity.fromDomain(it) }
+                    approvedQuestions = seedItems.map { QuestionEntity.fromDomain(it, packId = "starter_core_v1") }
                 )
+            }
+
+            if (dao.getPackById("adham_supplementary_v1") == null) {
+                val supItems = SupplementarySeedQBank.all
+                val supChecksum = QBankPackEngine.computePackChecksum(supItems)
+                dao.commitVerifiedPackAtomic(
+                    pack = QBankPackEntity(
+                        packId = "adham_supplementary_v1",
+                        titleEn = "Al-Adham University Subjects & Rx/Lab Expansion",
+                        titleAr = "ملحق التوسعة الأكاديمية وقراءة الوصفات والفحوصات",
+                        country = "GLOBAL_MENA",
+                        examTrack = "MULTI_TRACK",
+                        specialty = "Organic, Micro, Rx & Labs",
+                        topic = "Organic Chem, Microbiology, Rx Reading, Lab Values, Calc, OTC",
+                        packVersion = 1,
+                        schemaVersion = QBankPackEngine.SUPPORTED_SCHEMA_VERSION,
+                        language = "bilingual",
+                        questionCount = supItems.size,
+                        chunkCount = 2,
+                        status = ContentReviewStatus.APPROVED,
+                        sourceLicenseSummary = "ISMP Safety + ADA + Jawetz + Wilson & Gisvold + Ansel",
+                        contentSha256 = supChecksum,
+                        reviewedBy = "system_verified_seed",
+                        reviewedAtEpochMs = now,
+                        reviewNotes = "Supplementary curated bank filling thin academic doors",
+                        lastSyncedEpochMs = now
+                    ),
+                    approvedQuestions = supItems.map { QuestionEntity.fromDomain(it, packId = "adham_supplementary_v1") }
+                )
+            }
+
+            val bundledRefs = mutableListOf<ReferenceEntryEntity>()
+            if (context != null && dao.getPackById("adham_master_2363_v1") == null) {
+                val parsed = runCatching { AssetsQBankSeeder.parseFromAssets(context) }.getOrNull()
+                if (parsed != null && parsed.questions.isNotEmpty()) {
+                    bundledRefs.addAll(parsed.references)
+                    val masterSha = QBankPackEngine.sha256Hex("adham_master_2363_v1:${parsed.questions.size}")
+                    dao.commitVerifiedPackAtomic(
+                        pack = QBankPackEntity(
+                            packId = "adham_master_2363_v1",
+                            titleEn = "Al-Adham Pharma Master QBank (2,363 Audited MCQs)",
+                            titleAr = "بنك الأدهم فارما الشامل (2,363 سؤالاً مدققاً)",
+                            country = "YEMEN_KSA_GCC",
+                            examTrack = "MULTI_TRACK",
+                            specialty = "Full Pharmacy Curriculum & SPLE",
+                            topic = "14 Pharmacy Subjects + SPLE 1000Q + Law 26/2002",
+                            packVersion = 1,
+                            schemaVersion = QBankPackEngine.SUPPORTED_SCHEMA_VERSION,
+                            language = "bilingual",
+                            questionCount = parsed.questions.size,
+                            chunkCount = (parsed.questions.size + 99) / 100,
+                            status = ContentReviewStatus.APPROVED,
+                            sourceLicenseSummary = "Al-Adham Pharma Audited Master Bank (Katzung, Lippincott, Radwan, Law 26/2002, SPLE 1000Q)",
+                            contentSha256 = masterSha,
+                            reviewedBy = "system_verified_seed",
+                            reviewedAtEpochMs = now,
+                            reviewNotes = "Pre-bundled verified offline master bank",
+                            lastSyncedEpochMs = now
+                        ),
+                        approvedQuestions = parsed.questions
+                    )
+                }
+            }
+
+            if (dao.getReferenceCount() == 0 || bundledRefs.isNotEmpty()) {
+                val allRefs = (bundledRefs + SupplementarySeedQBank.defaultReferences).distinctBy { it.refId }
+                if (allRefs.isNotEmpty()) {
+                    dao.insertReferences(allRefs)
+                }
             }
         }
 
-        /**
-         * Validates a pasted JSON batch via QBankPackEngine.
-         * Never auto-approves; returns BatchValidationReport with PENDING_HUMAN_REVIEW items and full error report.
-         */
         fun validateJsonBatchForHumanReview(
             jsonText: String,
             existingQuestionIds: Set<String> = emptySet()
         ): BatchValidationReport = QBankPackEngine.parseAndValidateBatch(jsonText, existingQuestionIds)
 
-        /**
-         * Backwards-compatible helper returning Result<List<QuestionEntity>> in PENDING_HUMAN_REVIEW state.
-         */
         fun parseVerifiedJsonBatch(
             jsonText: String,
             existingQuestionIds: Set<String> = emptySet()

@@ -1,33 +1,39 @@
 package com.example.domain
 
-enum class UserRole(val code: String, val labelEn: String, val labelAr: String, val subtitleEn: String, val subtitleAr: String) {
+enum class UserRole(
+    val code: String,
+    val labelEn: String,
+    val labelAr: String,
+    val subtitleEn: String,
+    val subtitleAr: String
+) {
     STUDENT(
         code = "STUDENT",
         labelEn = "Pharmacy Student",
         labelAr = "طالب كلية الصيدلة",
-        subtitleEn = "Years 1–5 foundational subjects & calculations",
-        subtitleAr = "المواد الجامعية التسع والحسابات الصيدلانية"
+        subtitleEn = "Academic pharmacy subjects, SAR, pharmacognosy & calculations",
+        subtitleAr = "المواد الجامعية الكاملة، الستركشر، العقاقير والحسابات"
     ),
     INTERN(
         code = "INTERN",
         labelEn = "Pharmacy Intern",
-        labelAr = "متدرب فترة التطبيق والامتياز",
-        subtitleEn = "Prescription dispensing, LASA, OTC & counseling",
-        subtitleAr = "صرف الوصفات، كشف الأخطاء، LASA والمشورة"
+        labelAr = "متدرب فترة الامتياز",
+        subtitleEn = "Prescription reading, LASA safety, lab values & OTC triage",
+        subtitleAr = "قراءة الوصفات، LASA، الفحوصات المخبرية والمشورة"
     ),
     CANDIDATE(
         code = "CANDIDATE",
         labelEn = "Licensure Candidate",
-        labelAr = "متقدم لاختبار المزاولة والقبول",
-        subtitleEn = "Yemen, SPLE, DHA, DHP, NAPLEX, PEBC, GPhC, OPRA",
-        subtitleAr = "صنعاء، عدن، SPLE، الخليج، والاختبارات العالمية"
+        labelAr = "متقدم لاختبار المزاولة",
+        subtitleEn = "Yemen (Sana'a/Aden), Saudi SPLE, GCC & global exams",
+        subtitleAr = "صنعاء، عدن، البرومترك السعودي SPLE، الخليج والعالم"
     ),
     PHARMACIST(
         code = "PHARMACIST",
         labelEn = "Practicing Pharmacist",
         labelAr = "صيدلي ممارس",
-        subtitleEn = "Clinical calculators, drug monographs, FEFO & OTC",
-        subtitleAr = "الحاسبات السريرية، دليل الأدوية، الصلاحية وOTC"
+        subtitleEn = "Drug families atlas, clinical calculators, FEFO & DDI",
+        subtitleAr = "أطلس الأدوية والبدائل، الحاسبات السريرية، الصلاحية والتداخلات"
     );
 
     companion object {
@@ -35,21 +41,162 @@ enum class UserRole(val code: String, val labelEn: String, val labelAr: String, 
     }
 }
 
-enum class AcademicSubject(val id: String, val labelEn: String, val labelAr: String) {
-    PHARMACOLOGY("pharmacology", "Pharmacology & Toxicology", "علم الأدوية والسموم"),
-    CLINICAL_THERAPEUTICS("clinical", "Clinical Pharmacy & Therapeutics", "الصيدلة السريرية والعلاجيات"),
-    PHARMACEUTICS("pharmaceutics", "Pharmaceutics & Biopharmaceutics", "الصيدلانيات والحرائك الدوائية"),
-    PHARMACOGNOSY("pharmacognosy", "Pharmacognosy & Medicinal Plants", "العقاقير والنباتات الطبية"),
-    CHEMISTRY("chemistry", "Pharmaceutical Chemistry (5 Branches)", "الكيمياء الصيدلانية (الفروع الخمسة)"),
-    MICROBIOLOGY("microbiology", "Microbiology & Immunology", "الأحياء الدقيقة والمناعة"),
-    CALCULATIONS("calculations", "Pharmaceutical Calculations", "حسابات الجرعات والصيدلة الرياضية"),
-    LAW_ETHICS("law", "Yemen Law 26/2002 & GCC/Global Law", "التشريعات (قانون 26/2002 والخليج)"),
-    INTERNSHIP("internship", "Internship & Dispensing Practice", "مسار التطبيق وصرف الوصفات");
+/**
+ * Canonical university-grade pharmacy taxonomy covering all academic pharmacy sciences,
+ * licensure tracks, and newly requested clinical practice doors (Rx Reading & Lab Values).
+ */
+enum class AcademicSubject(
+    val id: String,
+    val labelEn: String,
+    val labelAr: String,
+    val shortAr: String,
+    val iconKey: String
+) {
+    PHARMACOLOGY(
+        id = "pharmacology",
+        labelEn = "Pharmacology & Toxicology",
+        labelAr = "علم الأدوية والسموم (Pharmacology)",
+        shortAr = "علم الأدوية",
+        iconKey = "medication"
+    ),
+    PHARMACOGNOSY(
+        id = "pharmacognosy",
+        labelEn = "Pharmacognosy & Phytochemistry",
+        labelAr = "علم العقاقير والنباتات الطبية (Pharmacognosy)",
+        shortAr = "علم العقاقير",
+        iconKey = "eco"
+    ),
+    PHARMACEUTICS(
+        id = "pharmaceutics",
+        labelEn = "Pharmaceutics & Biopharmaceutics",
+        labelAr = "الصيدلانيات والتقنية الصيدلانية (Pharmaceutics)",
+        shortAr = "الصيدلانيات",
+        iconKey = "science"
+    ),
+    MEDICINAL_CHEM(
+        id = "medicinal_chem",
+        labelEn = "Medicinal Chemistry & SAR",
+        labelAr = "الكيمياء الدوائية والـ SAR (Medicinal Chem)",
+        shortAr = "الكيمياء الدوائية",
+        iconKey = "biotech"
+    ),
+    ANALYTICAL_CHEM(
+        id = "analytical_chem",
+        labelEn = "Pharmaceutical Analytical Chemistry",
+        labelAr = "الكيمياء التحليلية الصيدلانية (Analytical Chem)",
+        shortAr = "الكيمياء التحليلية",
+        iconKey = "analytics"
+    ),
+    ORGANIC_CHEM(
+        id = "organic_chem",
+        labelEn = "Pharmaceutical Organic Chemistry",
+        labelAr = "الكيمياء العضوية الصيدلانية (Organic Chem)",
+        shortAr = "الكيمياء العضوية",
+        iconKey = "hub"
+    ),
+    CLINICAL_PHARMACY(
+        id = "clinical",
+        labelEn = "Clinical Pharmacy & Pharmacotherapy",
+        labelAr = "الصيدلة السريرية والعلاجيات (Clinical Pharmacy)",
+        shortAr = "الصيدلة السريرية",
+        iconKey = "local_hospital"
+    ),
+    INDUSTRIAL_PHARMACY(
+        id = "industrial_pharmacy",
+        labelEn = "Industrial Pharmacy & GMP",
+        labelAr = "الصيدلة الصناعية وضبط الجودة (Industrial GMP)",
+        shortAr = "الصيدلة الصناعية",
+        iconKey = "precision_manufacturing"
+    ),
+    CALCULATIONS(
+        id = "calculations",
+        labelEn = "Pharmaceutical Calculations & PK",
+        labelAr = "الحسابات الصيدلانية والحرائك (Calculations & PK)",
+        shortAr = "الحسابات الدوائية",
+        iconKey = "calculate"
+    ),
+    PHARMACY_MANAGEMENT(
+        id = "pharmacy_management",
+        labelEn = "Pharmacy Management & Marketing",
+        labelAr = "إدارة الصيدليات والتسويق الدوائي (Management)",
+        shortAr = "إدارة الصيدليات",
+        iconKey = "storefront"
+    ),
+    LAW_ETHICS(
+        id = "law",
+        labelEn = "Pharmacy Ethics & Law (26/2002 & GCC)",
+        labelAr = "أخلاقيات وقوانين المهنة (قانون 26/2002)",
+        shortAr = "القوانين والأخلاقيات",
+        iconKey = "gavel"
+    ),
+    MICROBIOLOGY(
+        id = "microbiology",
+        labelEn = "Medical Microbiology & Immunology",
+        labelAr = "الأحياء الدقيقة الطبية والمناعة (Microbiology)",
+        shortAr = "الأحياء الدقيقة",
+        iconKey = "coronavirus"
+    ),
+    PROMETRIC_SA(
+        id = "prometric_sa",
+        labelEn = "Saudi Prometric (SPLE) Track",
+        labelAr = "بنك البرومترك السعودي (SPLE)",
+        shortAr = "برومترك SPLE",
+        iconKey = "verified"
+    ),
+    OTC_CASES(
+        id = "otc_cases",
+        labelEn = "OTC Triage & Community Cases",
+        labelAr = "حالات الصيدلية والمشورة (OTC Cases)",
+        shortAr = "حالات الصيدلية OTC",
+        iconKey = "medical_services"
+    ),
+    RX_READING(
+        id = "rx_reading",
+        labelEn = "Prescription Reading & LASA Safety",
+        labelAr = "قراءة الوصفات الطبية وأخطاء الصرف (Rx & LASA)",
+        shortAr = "قراءة الوصفات",
+        iconKey = "receipt_long"
+    ),
+    LAB_VALUES(
+        id = "lab_values",
+        labelEn = "Clinical Lab Values & Diagnostics",
+        labelAr = "قراءة الفحوصات الطبية والقيم الطبيعية (Lab Values)",
+        shortAr = "الفحوصات الطبية",
+        iconKey = "bloodtype"
+    );
 
     companion object {
-        fun fromId(raw: String?): AcademicSubject =
-            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) || it.labelEn.equals(raw, ignoreCase = true) }
-                ?: PHARMACOLOGY
+        // Backwards-compatible aliases for starter seed files
+        val CLINICAL_THERAPEUTICS: AcademicSubject get() = CLINICAL_PHARMACY
+        val CHEMISTRY: AcademicSubject get() = MEDICINAL_CHEM
+        val INTERNSHIP: AcademicSubject get() = RX_READING
+
+        fun fromId(raw: String?): AcademicSubject {
+            val norm = raw?.trim()?.lowercase().orEmpty()
+            return when (norm) {
+                "pharmacology" -> PHARMACOLOGY
+                "pharmacognosy" -> PHARMACOGNOSY
+                "pharmaceutics" -> PHARMACEUTICS
+                "medicinal_chem", "chemistry", "medicinal chemistry" -> MEDICINAL_CHEM
+                "analytical_chem", "analytical" -> ANALYTICAL_CHEM
+                "organic_chem", "organic" -> ORGANIC_CHEM
+                "clinical", "clinical_pharmacy", "clinical therapeutics" -> CLINICAL_PHARMACY
+                "industrial_pharmacy", "industrial" -> INDUSTRIAL_PHARMACY
+                "calculations", "pk" -> CALCULATIONS
+                "pharmacy_management", "management" -> PHARMACY_MANAGEMENT
+                "law", "ethics_law", "law_ethics" -> LAW_ETHICS
+                "microbiology", "immunology" -> MICROBIOLOGY
+                "prometric_sa", "sple" -> PROMETRIC_SA
+                "otc_cases", "otc" -> OTC_CASES
+                "rx_reading", "rx", "internship" -> RX_READING
+                "lab_values", "labs" -> LAB_VALUES
+                else -> entries.firstOrNull {
+                    it.id.equals(norm, ignoreCase = true) ||
+                        it.labelEn.equals(norm, ignoreCase = true) ||
+                        it.labelAr.equals(raw, ignoreCase = true)
+                } ?: PHARMACOLOGY
+            }
+        }
     }
 }
 
@@ -94,8 +241,8 @@ object ExamTracks {
             defaultMinutes = 60,
             passPercent = 50,
             editableConfig = true,
-            blueprintSummaryEn = "9 Pharmacy Subjects + Yemen Law 26/2002 (50 MCQs / 60 min)",
-            blueprintSummaryAr = "المواد الصيدلانية التسع + قانون 26/2002 (50 سؤالاً / 60 دقيقة)",
+            blueprintSummaryEn = "Core Pharmacy Sciences + Yemen Law 26/2002 (50 MCQs / 60 min)",
+            blueprintSummaryAr = "العلوم الصيدلانية الأساسية + قانون 26/2002 (50 سؤالاً / 60 دقيقة)",
             specialNoteEn = "Candidate-reported format (editable Q count & timer in simulator).",
             specialNoteAr = "نمط متداول بين المتقدمين — يمكنك تعديل عدد الأسئلة والزمن في المحاكي."
         ),
@@ -259,6 +406,23 @@ data class BilingualText(
     val ar: String
 )
 
+data class QuestionOption(
+    val key: String,
+    val en: String,
+    val ar: String = ""
+)
+
+data class QuestionDetailCard(
+    val name: String,
+    val isCorrect: Boolean = false,
+    val field1Label: String = "",
+    val field1: String = "",
+    val field2Label: String = "",
+    val field2: String = "",
+    val field3Label: String = "",
+    val field3: String = ""
+)
+
 data class QuestionItem(
     val id: String,
     val subject: AcademicSubject,
@@ -270,23 +434,48 @@ data class QuestionItem(
     val hasCalculation: Boolean,
     val stemEn: String,
     val stemArSummary: String,
-    val optionA: String,
-    val optionB: String,
-    val optionC: String,
-    val optionD: String,
+    val optionA: String = "",
+    val optionB: String = "",
+    val optionC: String = "",
+    val optionD: String = "",
     val correctKey: String,
     val rationaleCorrectEn: String,
     val rationaleCorrectAr: String,
-    val distractorRationales: Map<String, BilingualText>,
-    val evidenceQuote: String,
+    val distractorRationales: Map<String, BilingualText> = emptyMap(),
+    val evidenceQuote: String = "",
     val referenceCitation: String,
-    val verificationStatus: String = "APPROVED"
+    val verificationStatus: String = "APPROVED",
+    // Extended Al-Adham Pharma fields (2..N bilingual options, hints, source, typo alerts, drug cards, update badge)
+    val options: List<QuestionOption> = emptyList(),
+    val displayNumber: String = "",
+    val source: String = "",
+    val hintAr: String = "",
+    val typoAlert: String = "",
+    val cards: List<QuestionDetailCard> = emptyList(),
+    val updatedScientificBadge: String = "",
+    val customDoorId: String = ""
 ) {
-    fun optionText(key: String): String = when (key.uppercase()) {
-        "A" -> optionA
-        "B" -> optionB
-        "C" -> optionC
-        "D" -> optionD
-        else -> ""
+    fun resolvedOptions(): List<QuestionOption> {
+        if (options.isNotEmpty()) return options
+        return buildList {
+            if (optionA.isNotBlank()) add(QuestionOption("A", optionA))
+            if (optionB.isNotBlank()) add(QuestionOption("B", optionB))
+            if (optionC.isNotBlank()) add(QuestionOption("C", optionC))
+            if (optionD.isNotBlank()) add(QuestionOption("D", optionD))
+        }
+    }
+
+    fun optionText(key: String, preferArabic: Boolean = false): String {
+        val found = resolvedOptions().firstOrNull { it.key.equals(key, ignoreCase = true) }
+        if (found != null) {
+            return if (preferArabic) found.ar.ifBlank { found.en } else found.en.ifBlank { found.ar }
+        }
+        return when (key.uppercase()) {
+            "A" -> optionA
+            "B" -> optionB
+            "C" -> optionC
+            "D" -> optionD
+            else -> ""
+        }
     }
 }

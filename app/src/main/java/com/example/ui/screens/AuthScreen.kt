@@ -127,8 +127,8 @@ fun AuthScreen(
             }
 
             Image(
-                painter = painterResource(id = R.drawable.ic_pharmapath_logo_1796947018773),
-                contentDescription = bi(isArabic, "شعار مسار الصيدلة", "PharmaPath Logo"),
+                painter = painterResource(id = R.drawable.ic_adham_pharma_logo_1798217738031),
+                contentDescription = bi(isArabic, "شعار الأدهم فارما", "Al-Adham Pharma Logo"),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(96.dp)
@@ -136,7 +136,7 @@ fun AuthScreen(
             )
 
             Text(
-                text = bi(isArabic, "مسار الصيدلة — PharmaPath", "PharmaPath — مسار الصيدلة"),
+                text = bi(isArabic, "الأدهم فارما — Al-Adham Pharma", "Al-Adham Pharma — الأدهم فارما"),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onPrimary,
@@ -146,8 +146,8 @@ fun AuthScreen(
             Text(
                 text = bi(
                     isArabic,
-                    "منصة التعليم الصيدلاني والمزاولة العالمية والعربية والخليجية واليمنية — تعمل أوفلاين بالكامل",
-                    "Offline-First Global, Arab, GCC & Yemeni Pharmacy Education, Licensure QBank & Clinical Companion"
+                    "منصة الصيدلة الشاملة والمزاولة (اليمن، السعودية SPLE، الخليج والعالم) — أوفلاين بالكامل",
+                    "Comprehensive Pharmacy Atlas & Licensure Platform (Yemen, SPLE, GCC & Global) — Offline-First"
                 ),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
@@ -165,10 +165,10 @@ fun AuthScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     val highlights = listOf(
-                        bi(isArabic, "13 مسار اختبار مزاولة (صنعاء، عدن، SPLE، DHA، DHP، NAPLEX، PEBC 2027، GPhC، OPRA)", "13 Licensure Tracks (Yemen, SPLE, DHA, DHP, NAPLEX, PEBC 2027, GPhC, OPRA)"),
-                        bi(isArabic, "خوارزمية FSRS-6 للمراجعة المتباعدة + 10 مولّدات حسابات صيدلانية أوفلاين", "Offline FSRS-6 Spaced Repetition + 10 Deterministic Calculations Generators"),
-                        bi(isArabic, "40 دواءً مرجعياً + كاشف تداخلات + سجل صلاحية FEFO + 15 بطاقة OTC", "40 Drug Monographs + Offline DDI Checker + FEFO Expiry Tracker + 15 OTC Cards"),
-                        bi(isArabic, "رفيق صيدلاني ذكي ثنائي اللغة مع مزامنة سحابية آمنة", "Bilingual AI Study Companion & Secure Cross-Device Progress Sync")
+                        bi(isArabic, "2,400+ سؤال مدقق بـ 16 باباً أكاديمياً قابلاً للإضافة مع عدسة بحث أوفلاين شاملة", "2,400+ Audited MCQs across 16 Extensible Doors + Offline Universal Search Lens"),
+                        bi(isArabic, "أطلس عائلات الأدوية والـ SAR والعقاقير، وقراءة الوصفات الطبية وLASA، والفحوصات المخبرية", "Drug Families & SAR Atlas, Pharmacognosy, Rx/LASA Simulator & Lab Values Reader"),
+                        bi(isArabic, "خوارزمية FSRS-6 للمراجعة + 14 مولّد حسابات صيدلانية + حاسبات سريرية وFEFO", "Offline FSRS-6 Spaced Repetition + 14 Calc Generators + Clinical Tools & FEFO"),
+                        bi(isArabic, "مساعد صيدلاني هجين (أوفلاين + Gemini) ومختبر تدقيق علمي ومزامنة سحابية آمنة", "Hybrid Offline/Gemini Companion, Scientific Audit Center & Zero-Trust Cloud Sync")
                     )
                     highlights.forEach { point ->
                         Row(

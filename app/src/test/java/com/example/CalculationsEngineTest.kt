@@ -90,6 +90,31 @@ class CalculationsEngineTest {
     }
 
     @Test
+    fun `11 Beer-Lambert UV-Vis concentration A equals ebc matches independent calculation`() {
+        // A = 0.65, e = 130, b = 1.0 cm -> c = 0.65 / 130 = 0.005 g/100mL
+        assertEquals(0.005, CalculationsEngine.calcBeerLambertConc(0.65, 130.0, 1.0), 0.001)
+    }
+
+    @Test
+    fun `12 Henderson-Hasselbalch weak acid percent unionized matches 50pct at pH equals pKa`() {
+        assertEquals(50.0, CalculationsEngine.calcHendersonAcidPercentUnionized(pH = 4.5, pKa = 4.5), 0.1)
+        // Weak acid at pH = pKa - 1 -> 10/(10+1) = 90.9% unionized
+        assertEquals(90.9, CalculationsEngine.calcHendersonAcidPercentUnionized(pH = 3.5, pKa = 4.5), 0.1)
+    }
+
+    @Test
+    fun `13 HLB surfactant blend percentage matches independent proportion`() {
+        // Target 12.0 from Tween 80 (15.0) & Span 80 (4.3): (12 - 4.3)/(15 - 4.3)*100 = 7.7/10.7*100 = 72.0%
+        assertEquals(72.0, CalculationsEngine.calcHlbHighSurfactantPercent(12.0, 4.3, 15.0), 0.1)
+    }
+
+    @Test
+    fun `14 First-order shelf life t90 matches 0_105 divided by k`() {
+        // k = 0.005 / month -> t90 = 0.105 / 0.005 = 21.0 months
+        assertEquals(21.0, CalculationsEngine.calcShelfLifeT90Months(0.005), 0.1)
+    }
+
+    @Test
     fun `numeric tolerance enforces plus or minus 1 percent and rejects NaN Infinity and negative`() {
         val prob = CalcProblem(
             topic = CalcTopic.DILUTION,
@@ -144,12 +169,21 @@ class CalculationsEngineTest {
         assertThrows(IllegalArgumentException::class.java) {
             CalculationsEngine.calcTpnTotalKcal(-10.0, 50.0, 100.0) // negative grams
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            CalculationsEngine.calcBeerLambertConc(0.5, 0.0, 1.0) // zero absorptivity
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CalculationsEngine.calcHlbHighSurfactantPercent(18.0, 4.3, 15.0) // target outside [low, high]
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CalculationsEngine.calcShelfLifeT90Months(0.0) // zero k
+        }
     }
 
     @Test
-    fun `all 10 generated calculation problems contain exact answer and 4 unique positive options`() {
+    fun `all 14 generated calculation problems contain exact answer and 4 unique positive options`() {
         val seeded = Random(20261211)
-        assertEquals(10, CalcTopic.entries.size)
+        assertEquals(14, CalcTopic.entries.size)
         for (topic in CalcTopic.entries) {
             repeat(5) {
                 val problem = CalculationsEngine.generate(topic, seeded)

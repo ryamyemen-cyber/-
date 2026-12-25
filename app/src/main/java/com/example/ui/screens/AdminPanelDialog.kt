@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -44,13 +45,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.config.FeatureFlags
+import com.example.data.local.QBankPackDraftEntity
 import com.example.data.local.QBankPackEntity
 import com.example.data.remote.ErrorReportDoc
 import com.example.data.remote.VoucherDoc
 import com.example.domain.BatchValidationReport
-import com.example.domain.ContentReviewStatus
+import com.example.domain.ScientificAuditReport
 import com.example.ui.components.bi
-import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -63,8 +64,10 @@ fun AdminPanelSheet(
     vouchers: List<VoucherDoc>,
     lastGeneratedVouchers: List<String>,
     errorReports: List<ErrorReportDoc>,
+    packDrafts: List<QBankPackDraftEntity>,
     qbankPacks: List<QBankPackEntity>,
     validationReport: BatchValidationReport?,
+    auditReport: ScientificAuditReport?,
     diagnostics: DiagnosticsSnapshot,
     onDismiss: () -> Unit,
     onLoadData: () -> Unit,
@@ -81,9 +84,12 @@ fun AdminPanelSheet(
         sourceLicense: String,
         rawJson: String
     ) -> Unit,
-    onApproveAndPublishPack: (packId: String, reviewNotes: String) -> Unit,
-    onRejectOrQuarantinePack: (packId: String, newStatus: String, reviewNotes: String) -> Unit,
-    onSyncCloudPacks: () -> Unit
+    onImportBackupFiles: (List<Uri>) -> Unit,
+    onApproveAndPublishDraft: (draftId: String, reviewNotes: String) -> Unit,
+    onRejectDraft: (draftId: String, reviewNotes: String) -> Unit,
+    onQuarantinePack: (packId: String, reviewNotes: String) -> Unit,
+    onSyncCloudPacks: () -> Unit,
+    onRefreshAudit: () -> Unit
 ) {
     LaunchedEffect(Unit) { onLoadData() }
 
@@ -92,26 +98,14 @@ fun AdminPanelSheet(
     val tabs = listOf(
         bi(isArabic, "الأكواد", "Vouchers"),
         bi(isArabic, "البلاغات", "Reports"),
-        bi(isArabic, "حزم الأسئلة والمراجعة", "QBank Review"),
+        bi(isArabic, "المسودات والحزم", "Drafts & Packs"),
+        bi(isArabic, "التدقيق والنواقص", "Audit & Gaps"),
         bi(isArabic, "فحص الصحة", "Diagnostics")
     )
 
-    // Voucher generator state
     var countStr by remember { mutableStateOf("5") }
     var selectedPlan by remember { mutableStateOf("EXAM_PASS_3M") }
     var ambassadorCode by remember { mutableStateOf("") }
-
-    // QBank Pack Staging + Human Review state
-    var packId by remember { mutableStateOf("yemen_pharm_pack_1") }
-    var packTitleAr by remember { mutableStateOf("حزمة الصيدلة السريرية - اليمن 1") }
-    var packTitleEn by remember { mutableStateOf("Yemen Clinical Pharmacy Pack 1") }
-    var packCountry by remember { mutableStateOf("YEMEN") }
-    var packTrack by remember { mutableStateOf("YEMEN_SANAA") }
-    var packSpecialty by remember { mutableStateOf("Pharmacology") }
-    var packTopic by remember { mutableStateOf("Core Licensure Batch") }
-    var packLicense by remember { mutableStateOf("OpenFDA / WHO EML / Original Authoring") }
-    var rawJson by remember { mutableStateOf("") }
-    var reviewNotes by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -132,7 +126,7 @@ fun AdminPanelSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = bi(isArabic, "لوحة إدارة PharmaPath (Founder)", "PharmaPath Founder Admin Panel"),
+                    text = bi(isArabic, "لوحة إدارة الأدهم فارما (Founder)", "Al-Adham Pharma Admin Panel"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -238,222 +232,26 @@ fun AdminPanelSheet(
                     }
                 }
 
-                2 -> {
-                    // Mandatory Human Clinical Review Workflow (Stage -> Validate -> Human Review -> Publish)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = bi(
-                                isArabic,
-                                "بوابة المراجعة العلمية البشرية الإلزامية: أي دفعة JSON تُستورد بحالة PENDING_HUMAN_REVIEW ولا تظهر للمتعلمين حتى اعتمادها بشرياً بملاحظات مراجعة موثقة.",
-                                "Mandatory Human Clinical Review Gate: JSON imports stage as PENDING_HUMAN_REVIEW and stay hidden from learners until human approval with documented review notes."
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
+                2 -> AdminQBankReviewTab(
+                    isArabic = isArabic,
+                    packDrafts = packDrafts,
+                    qbankPacks = qbankPacks,
+                    validationReport = validationReport,
+                    onStageJsonPack = onStageJsonPack,
+                    onImportBackupFiles = onImportBackupFiles,
+                    onApproveAndPublishDraft = onApproveAndPublishDraft,
+                    onRejectDraft = onRejectDraft,
+                    onQuarantinePack = onQuarantinePack,
+                    onSyncCloudPacks = onSyncCloudPacks
+                )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = packId, onValueChange = { packId = it },
-                            label = { Text(bi(isArabic, "معرّف الحزمة (packId)", "Pack ID")) },
-                            modifier = Modifier.weight(1f), singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = packTrack, onValueChange = { packTrack = it },
-                            label = { Text(bi(isArabic, "المسار", "Exam Track")) },
-                            modifier = Modifier.weight(1f), singleLine = true
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = packTitleAr, onValueChange = { packTitleAr = it },
-                            label = { Text(bi(isArabic, "عنوان الحزمة (عربي)", "Title (AR)")) },
-                            modifier = Modifier.weight(1f), singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = packTitleEn, onValueChange = { packTitleEn = it },
-                            label = { Text(bi(isArabic, "Title (EN)", "Title (EN)")) },
-                            modifier = Modifier.weight(1f), singleLine = true
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = packCountry, onValueChange = { packCountry = it },
-                            label = { Text(bi(isArabic, "الدولة", "Country")) },
-                            modifier = Modifier.weight(0.8f), singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = packSpecialty, onValueChange = { packSpecialty = it },
-                            label = { Text(bi(isArabic, "التخصص", "Specialty")) },
-                            modifier = Modifier.weight(1f), singleLine = true
-                        )
-                    }
-                    OutlinedTextField(
-                        value = packLicense, onValueChange = { packLicense = it },
-                        label = { Text(bi(isArabic, "المصدر والترخيص القانوني", "Source & License Summary")) },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = rawJson,
-                        onValueChange = { rawJson = it },
-                        modifier = Modifier.fillMaxWidth().testTag("admin_json_input"),
-                        minLines = 4,
-                        maxLines = 7,
-                        label = { Text(bi(isArabic, "مصفوفة JSON أو غلاف schema_version=1", "JSON Array or schema_version=1 Envelope")) },
-                        placeholder = { Text("[{\"id\":\"YEM-050\",\"subject\":\"pharmacology\",\"stem_en\":\"...\",\"options\":{\"A\":\"...\",\"B\":\"...\",\"C\":\"...\",\"D\":\"...\"},\"correct_key\":\"A\",\"rationale_correct_en\":\"...\",\"reference_citation\":\"DailyMed 2026\"}]") }
-                    )
-                    Button(
-                        onClick = {
-                            onStageJsonPack(
-                                packId, packTitleAr, packTitleEn,
-                                packCountry, packTrack, packSpecialty, packTopic, packLicense, rawJson
-                            )
-                        },
-                        enabled = rawJson.trim().startsWith("[") || rawJson.trim().startsWith("{"),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("admin_import_json_button")
-                    ) {
-                        Text(bi(isArabic, "1) فحص وتجهيز للمراجعة البشرية (PENDING_HUMAN_REVIEW)", "1) Validate & Stage for Human Review"))
-                    }
+                3 -> AdminScientificAuditTab(
+                    isArabic = isArabic,
+                    auditReport = auditReport,
+                    onRefreshAudit = onRefreshAudit
+                )
 
-                    // Detailed Validation Error / Duplicate Report
-                    if (validationReport != null) {
-                        Card(
-                            modifier = Modifier.fillMaxWidth().testTag("validation_report_card"),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (validationReport.isValid) {
-                                    EmeraldGreen.copy(alpha = 0.12f)
-                                } else {
-                                    CrimsonError.copy(alpha = 0.12f)
-                                }
-                            )
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = if (validationReport.isValid) {
-                                        bi(isArabic, "✓ الفحص الهيكلي ناجح: ${validationReport.validQuestions.size} سؤال جاهز للمراجعة البشرية", "✓ Schema Valid: ${validationReport.validQuestions.size} Qs staged")
-                                    } else {
-                                        bi(isArabic, "✗ تقرير أخطاء التحقق (${validationReport.errors.size} أخطاء · ${validationReport.duplicateIds.size} مكرر):", "✗ Validation Report (${validationReport.errors.size} errors · ${validationReport.duplicateIds.size} duplicates):")
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (validationReport.duplicateIds.isNotEmpty()) {
-                                    Text(
-                                        text = "Duplicates: ${validationReport.duplicateIds.take(8).joinToString(", ")}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = CrimsonError
-                                    )
-                                }
-                                validationReport.errors.take(6).forEach { err ->
-                                    Text("• $err", style = MaterialTheme.typography.bodySmall, color = CrimsonError)
-                                }
-                                if (validationReport.contentSha256.isNotBlank()) {
-                                    Text(
-                                        text = "SHA-256: ${validationReport.contentSha256.take(16)}...",
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    // Review Notes & Staged/Published Packs Management
-                    OutlinedTextField(
-                        value = reviewNotes,
-                        onValueChange = { reviewNotes = it },
-                        label = { Text(bi(isArabic, "ملاحظات المراجعة السريرية البشرية (إلزامية للاعتماد/العزل)", "Human Clinical Review Notes (required >= 5 chars)")) },
-                        modifier = Modifier.fillMaxWidth().testTag("admin_review_notes_input"),
-                        minLines = 2
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${bi(isArabic, "الحزم المحلية والسحابية", "Local & Cloud Packs")} (${qbankPacks.size}):",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        OutlinedButton(onClick = onSyncCloudPacks) {
-                            Text(bi(isArabic, "مزامنة السحابة", "Sync Cloud"))
-                        }
-                    }
-
-                    qbankPacks.forEach { pack ->
-                        val statusColor = when (pack.status) {
-                            ContentReviewStatus.APPROVED -> EmeraldGreen
-                            ContentReviewStatus.PENDING_HUMAN_REVIEW -> WarningAmber
-                            else -> CrimsonError
-                        }
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                            border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("${pack.packId} (v${pack.packVersion})", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
-                                    Text(pack.status, color = statusColor, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
-                                }
-                                Text(bi(isArabic, pack.titleAr, pack.titleEn), style = MaterialTheme.typography.bodySmall)
-                                Text(
-                                    text = "${pack.questionCount} Qs · ${pack.chunkCount} chunks · SHA:${pack.contentSha256.take(10)}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                                if (pack.reviewedBy.isNotBlank()) {
-                                    Text(
-                                        text = "Reviewed by: ${pack.reviewedBy.take(16)} · ${pack.reviewNotes}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (pack.status == ContentReviewStatus.PENDING_HUMAN_REVIEW && pack.stagedQuestionsJson.isNotBlank()) {
-                                        Button(
-                                            onClick = { onApproveAndPublishPack(pack.packId, reviewNotes) },
-                                            enabled = reviewNotes.trim().length >= 5,
-                                            modifier = Modifier.testTag("approve_pack_${pack.packId}")
-                                        ) {
-                                            Text(bi(isArabic, "اعتماد ونشر للسحابة", "Approve & Publish"))
-                                        }
-                                    }
-                                    if (pack.packId != "starter_core_v1" && pack.status != ContentReviewStatus.QUARANTINED) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                onRejectOrQuarantinePack(
-                                                    pack.packId,
-                                                    if (pack.status == ContentReviewStatus.APPROVED) ContentReviewStatus.QUARANTINED else ContentReviewStatus.REJECTED,
-                                                    reviewNotes
-                                                )
-                                            }
-                                        ) {
-                                            Text(
-                                                bi(
-                                                    isArabic,
-                                                    if (pack.status == ContentReviewStatus.APPROVED) "عزل الحزمة" else "رفض",
-                                                    if (pack.status == ContentReviewStatus.APPROVED) "Quarantine" else "Reject"
-                                                ),
-                                                color = CrimsonError
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                3 -> {
+                4 -> {
                     Text(bi(isArabic, "فحص صحة النظام والأداء (Diagnostics)", "System Diagnostics & Health Check"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -461,7 +259,8 @@ fun AdminPanelSheet(
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("• Local Room QBank (APPROVED): ${diagnostics.questionCount} MCQs", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                            Text("• QBank Packs: ${diagnostics.approvedPackCount} approved / ${diagnostics.pendingPackCount} pending review", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                            Text("• Packs / Drafts: ${diagnostics.approvedPackCount} approved / ${diagnostics.pendingDraftCount} pending drafts", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                            Text("• References Indexed: ${diagnostics.referenceCount} · Custom Doors: ${diagnostics.customDoorCount}", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
                             Text("• FSRS-6 Tracked Cards: ${diagnostics.fsrsCardCount}", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
                             Text("• Local Semantic AI Cache: ${diagnostics.aiCacheCount} entries", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
                             Text("• Offline Sync Outbox Pending: ${diagnostics.pendingOutboxCount}", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)

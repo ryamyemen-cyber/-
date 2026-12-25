@@ -422,7 +422,7 @@ fun CalculationsLabScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = bi(isArabic, "دقتك في المواضيع العشرة:", "Accuracy Across All 10 Topics:"),
+                            text = bi(isArabic, "دقتك في المواضيع (${CalcTopic.entries.size}):", "Accuracy Across All ${CalcTopic.entries.size} Topics:"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )

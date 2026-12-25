@@ -6,7 +6,9 @@ import com.example.domain.AcademicSubject
 import com.example.domain.BilingualText
 import com.example.domain.ContentReviewStatus
 import com.example.domain.FipCluster
+import com.example.domain.QBankPackEngine
 import com.example.domain.QuestionItem
+import com.example.domain.QuestionOption
 
 @Entity(tableName = "questions")
 data class QuestionEntity(
@@ -41,7 +43,17 @@ data class QuestionEntity(
     val packId: String = "starter_core_v1",
     val packVersion: Int = 1,
     val reviewedBy: String = "system_verified_seed",
-    val reviewNotes: String = ""
+    val reviewNotes: String = "",
+    // Room v3 columns supporting 2..N bilingual options, drug detail cards, source, hints, typoAlert & FSRS update badges
+    val optionsJson: String = "",
+    val displayNumber: String = "",
+    val source: String = "",
+    val hintAr: String = "",
+    val typoAlert: String = "",
+    val cardsJson: String = "",
+    val contentSha256: String = "",
+    val updatedScientificBadge: String = "",
+    val customDoorId: String = ""
 ) {
     fun toDomain(): QuestionItem {
         val distractors = buildMap<String, BilingualText> {
@@ -49,6 +61,21 @@ data class QuestionEntity(
             if (distractorBEn.isNotBlank() || distractorBAr.isNotBlank()) put("B", BilingualText(distractorBEn, distractorBAr))
             if (distractorCEn.isNotBlank() || distractorCAr.isNotBlank()) put("C", BilingualText(distractorCEn, distractorCAr))
             if (distractorDEn.isNotBlank() || distractorDAr.isNotBlank()) put("D", BilingualText(distractorDEn, distractorDAr))
+        }
+        val parsedOptions = if (optionsJson.isNotBlank()) {
+            QBankPackEngine.parseOptionsJson(optionsJson)
+        } else {
+            buildList {
+                if (optionA.isNotBlank()) add(QuestionOption("A", optionA))
+                if (optionB.isNotBlank()) add(QuestionOption("B", optionB))
+                if (optionC.isNotBlank()) add(QuestionOption("C", optionC))
+                if (optionD.isNotBlank()) add(QuestionOption("D", optionD))
+            }
+        }
+        val parsedCards = if (cardsJson.isNotBlank()) {
+            QBankPackEngine.parseCardsJson(cardsJson)
+        } else {
+            emptyList()
         }
         return QuestionItem(
             id = id,
@@ -71,7 +98,15 @@ data class QuestionEntity(
             distractorRationales = distractors,
             evidenceQuote = evidenceQuote,
             referenceCitation = referenceCitation,
-            verificationStatus = verificationStatus
+            verificationStatus = verificationStatus,
+            options = parsedOptions,
+            displayNumber = displayNumber,
+            source = source,
+            hintAr = hintAr,
+            typoAlert = typoAlert,
+            cards = parsedCards,
+            updatedScientificBadge = updatedScientificBadge,
+            customDoorId = customDoorId
         )
     }
 
@@ -81,41 +116,57 @@ data class QuestionEntity(
             packId: String = "starter_core_v1",
             packVersion: Int = 1,
             reviewedBy: String = "system_verified_seed",
-            reviewNotes: String = ""
-        ): QuestionEntity = QuestionEntity(
-            id = q.id,
-            subjectId = q.subject.id,
-            fipClusterId = q.fipCluster.id,
-            fipDomain = q.fipDomain,
-            examTracksCsv = q.examTracks.joinToString(","),
-            bloomLevel = q.bloomLevel,
-            difficulty = q.difficulty,
-            hasCalculation = q.hasCalculation,
-            stemEn = q.stemEn,
-            stemArSummary = q.stemArSummary,
-            optionA = q.optionA,
-            optionB = q.optionB,
-            optionC = q.optionC,
-            optionD = q.optionD,
-            correctKey = q.correctKey,
-            rationaleCorrectEn = q.rationaleCorrectEn,
-            rationaleCorrectAr = q.rationaleCorrectAr,
-            distractorAEn = q.distractorRationales["A"]?.en.orEmpty(),
-            distractorAAr = q.distractorRationales["A"]?.ar.orEmpty(),
-            distractorBEn = q.distractorRationales["B"]?.en.orEmpty(),
-            distractorBAr = q.distractorRationales["B"]?.ar.orEmpty(),
-            distractorCEn = q.distractorRationales["C"]?.en.orEmpty(),
-            distractorCAr = q.distractorRationales["C"]?.ar.orEmpty(),
-            distractorDEn = q.distractorRationales["D"]?.en.orEmpty(),
-            distractorDAr = q.distractorRationales["D"]?.ar.orEmpty(),
-            evidenceQuote = q.evidenceQuote,
-            referenceCitation = q.referenceCitation,
-            verificationStatus = q.verificationStatus,
-            packId = packId,
-            packVersion = packVersion,
-            reviewedBy = reviewedBy,
-            reviewNotes = reviewNotes
-        )
+            reviewNotes: String = "",
+            updatedScientificBadge: String = q.updatedScientificBadge
+        ): QuestionEntity {
+            val opts = q.resolvedOptions()
+            val optJson = QBankPackEngine.serializeOptionsJson(opts)
+            val cardJson = QBankPackEngine.serializeCardsJson(q.cards)
+            val qHash = QBankPackEngine.sha256Hex("${q.stemEn}|${q.correctKey}|$optJson|${q.rationaleCorrectEn}")
+            return QuestionEntity(
+                id = q.id,
+                subjectId = q.subject.id,
+                fipClusterId = q.fipCluster.id,
+                fipDomain = q.fipDomain,
+                examTracksCsv = q.examTracks.joinToString(","),
+                bloomLevel = q.bloomLevel,
+                difficulty = q.difficulty,
+                hasCalculation = q.hasCalculation,
+                stemEn = q.stemEn,
+                stemArSummary = q.stemArSummary,
+                optionA = q.optionA.ifBlank { opts.getOrNull(0)?.en.orEmpty() },
+                optionB = q.optionB.ifBlank { opts.getOrNull(1)?.en.orEmpty() },
+                optionC = q.optionC.ifBlank { opts.getOrNull(2)?.en.orEmpty() },
+                optionD = q.optionD.ifBlank { opts.getOrNull(3)?.en.orEmpty() },
+                correctKey = q.correctKey,
+                rationaleCorrectEn = q.rationaleCorrectEn,
+                rationaleCorrectAr = q.rationaleCorrectAr,
+                distractorAEn = q.distractorRationales["A"]?.en.orEmpty(),
+                distractorAAr = q.distractorRationales["A"]?.ar.orEmpty(),
+                distractorBEn = q.distractorRationales["B"]?.en.orEmpty(),
+                distractorBAr = q.distractorRationales["B"]?.ar.orEmpty(),
+                distractorCEn = q.distractorRationales["C"]?.en.orEmpty(),
+                distractorCAr = q.distractorRationales["C"]?.ar.orEmpty(),
+                distractorDEn = q.distractorRationales["D"]?.en.orEmpty(),
+                distractorDAr = q.distractorRationales["D"]?.ar.orEmpty(),
+                evidenceQuote = q.evidenceQuote,
+                referenceCitation = q.referenceCitation,
+                verificationStatus = q.verificationStatus,
+                packId = packId,
+                packVersion = packVersion,
+                reviewedBy = reviewedBy,
+                reviewNotes = reviewNotes,
+                optionsJson = optJson,
+                displayNumber = q.displayNumber,
+                source = q.source,
+                hintAr = q.hintAr,
+                typoAlert = q.typoAlert,
+                cardsJson = cardJson,
+                contentSha256 = qHash,
+                updatedScientificBadge = updatedScientificBadge,
+                customDoorId = q.customDoorId
+            )
+        }
     }
 }
 
@@ -133,14 +184,71 @@ data class QBankPackEntity(
     val language: String,
     val questionCount: Int,
     val chunkCount: Int,
-    val status: String, // DRAFT, PENDING_HUMAN_REVIEW, APPROVED, REJECTED, QUARANTINED
+    val status: String, // APPROVED, QUARANTINED
     val sourceLicenseSummary: String,
     val contentSha256: String,
     val reviewedBy: String = "",
     val reviewedAtEpochMs: Long = 0L,
     val reviewNotes: String = "",
     val lastSyncedEpochMs: Long = 0L,
-    val stagedQuestionsJson: String = "" // Holds unapproved staged pack locally until human sign-off
+    val stagedQuestionsJson: String = "",
+    val statusRevision: Int = 1
+)
+
+/**
+ * Isolated draft & human clinical review staging table (Hybrid Versioned Architecture).
+ * Prevents drafts or rejections from ever overwriting active APPROVED packs.
+ */
+@Entity(tableName = "qbank_pack_drafts")
+data class QBankPackDraftEntity(
+    @PrimaryKey val draftId: String,
+    val targetPackId: String,
+    val targetPackVersion: Int,
+    val titleEn: String,
+    val titleAr: String,
+    val country: String,
+    val examTrack: String,
+    val specialty: String,
+    val topic: String,
+    val schemaVersion: Int,
+    val language: String,
+    val questionCount: Int,
+    val chunkCount: Int,
+    val status: String, // DRAFT, PENDING_HUMAN_REVIEW, REJECTED
+    val sourceLicenseSummary: String,
+    val contentSha256: String,
+    val stagedQuestionsJson: String,
+    val auditWarningsJson: String = "",
+    val reviewNotes: String = "",
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Extensible user-created Doors / Pharmacy Sections (أبواب إضافية قابلة للإضافة).
+ */
+@Entity(tableName = "custom_doors")
+data class CustomDoorEntity(
+    @PrimaryKey val doorId: String,
+    val titleAr: String,
+    val titleEn: String,
+    val descriptionAr: String,
+    val descriptionEn: String,
+    val subjectId: String,
+    val iconKey: String = "menu_book",
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Indexed offline Medical & Pharmacy References (المراجع العلمية المفهرسة أوفلاين).
+ */
+@Entity(tableName = "medical_references")
+data class ReferenceEntryEntity(
+    @PrimaryKey val refId: String,
+    val subjectAr: String,
+    val title: String,
+    val descriptionAr: String,
+    val tag: String,
+    val isMissingAlert: Boolean = false
 )
 
 @Entity(tableName = "fsrs_cards")
@@ -202,7 +310,7 @@ data class LocalAiCacheEntity(
 @Entity(tableName = "sync_outbox")
 data class SyncOutboxEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
-    val reportType: String, // SCIENTIFIC_ERROR or AI_FLAG
+    val reportType: String,
     val questionId: String,
     val details: String,
     val synced: Boolean = false,

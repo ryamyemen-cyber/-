@@ -19,10 +19,11 @@ import java.util.UUID
 /**
  * Ultra-low-read Firestore sync repository engineered for $0 Spark Tier limits:
  * - Single compact document /users/{uid} (< 15 KB)
- * - Sync ONLY on quiz completion, manual Sync Now, or new-device login
- * - Chunked QBank Packs (/qbankPacks/{packId} + /chunks/{chunkId}) respecting 1 MiB limit & exact read accounting
- * - Idempotent error report submissions keyed by clientMutationId
- * - Atomic WriteBatch voucher redemption matching Pillar 7 rules
+ * - Hybrid Versioned QBank architecture:
+ *   1. Immutable chunks published first under /qbankPacks/{packId}/versions/v{version}/chunks/{chunkId}
+ *   2. Active version & status activated atomically via Transaction with Optimistic Locking
+ *      on both /qbankPacks/{packId} and /qbankPackStatuses/{packId}
+ * - Quarantine revokes learner read access immediately via /qbankPackStatuses/{packId}
  */
 class CloudSyncRepository(
     private val db: FirebaseFirestore,
@@ -37,6 +38,19 @@ class CloudSyncRepository(
     private fun requireUserId(): String {
         return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    /**
+     * Checks whether the signed-in user holds a verified /admins/{uid} document OR founder email claim.
+     */
+    suspend fun checkIsCloudAdmin(): Boolean {
+        val user = auth.currentUser ?: return false
+        if (user.email.equals("maaa-90000@hotmail.com", ignoreCase = true) && user.isEmailVerified) {
+            return true
+        }
+        return runCatching {
+            db.collection("admins").document(user.uid).get().await().exists()
+        }.getOrDefault(false)
     }
 
     suspend fun pullUserProgress(): Result<UserProgressDoc?> {
@@ -133,10 +147,6 @@ class CloudSyncRepository(
         }
     }
 
-    /**
-     * Idempotent error report submission using deterministic document ID from clientMutationId.
-     * Prevents duplicate cloud reports if network drops after write commit and outbox retries later.
-     */
     suspend fun submitErrorReport(
         questionId: String,
         reportType: String,
@@ -170,7 +180,6 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Idempotency recovery: if retrying an already-committed deterministic mutation ID, verify ownership
             if (sanitizedMutation.isNotBlank()) {
                 val alreadyExists = runCatching {
                     val snap = docRef.get().await()
@@ -185,12 +194,8 @@ class CloudSyncRepository(
         }
     }
 
-    // --- Cloud QBank Packs (Spark-safe chunked distribution with SHA-256 integrity) ---
+    // --- Hybrid Versioned Cloud QBank Packs ---
 
-    /**
-     * Fetches metadata for all APPROVED QBank packs.
-     * Spark Tier cost: max(1, packCount) document reads per sync check.
-     */
     suspend fun fetchApprovedCloudPacks(): Result<Pair<List<QBankPackDoc>, Int>> {
         if (auth.currentUser?.uid.isNullOrBlank()) {
             return Result.failure(IllegalStateException("Not authenticated"))
@@ -214,18 +219,20 @@ class CloudSyncRepository(
     }
 
     /**
-     * Fetches chunks of an APPROVED QBank pack.
-     * Query aligns 1:1 with firestore.rules (`packStatus == 'APPROVED'` + parent APPROVED check).
+     * Fetches immutable chunks for the active approved version of a pack.
      */
-    suspend fun fetchPackChunks(packId: String): Result<Pair<List<QBankPackChunkDoc>, Int>> {
+    suspend fun fetchPackChunks(packId: String, packVersion: Long = 1L): Result<Pair<List<QBankPackChunkDoc>, Int>> {
         if (auth.currentUser?.uid.isNullOrBlank()) {
             return Result.failure(IllegalStateException("Not authenticated"))
         }
         val cleanPackId = packId.trim()
-        val path = "qbankPacks/$cleanPackId/chunks"
+        val versionKey = "v$packVersion"
+        val path = "qbankPacks/$cleanPackId/versions/$versionKey/chunks"
         return try {
             val snap = db.collection("qbankPacks")
                 .document(cleanPackId)
+                .collection("versions")
+                .document(versionKey)
                 .collection("chunks")
                 .whereEqualTo("packStatus", ContentReviewStatus.APPROVED)
                 .limit(80)
@@ -243,9 +250,10 @@ class CloudSyncRepository(
     }
 
     /**
-     * Admin-only atomic publication of a human-reviewed APPROVED QBank pack + its chunks.
-     * Enforced server-side by firestore.rules (`isAdmin()`, `reviewedBy == request.auth.uid`, `reviewNotes.size() >= 5`).
-     * Returns exact Firestore write count for Spark Tier quota visibility.
+     * Two-phase Hybrid Versioned QBank Publication:
+     * Phase 1: Write immutable chunk docs under /qbankPacks/{packId}/versions/v{version}/chunks/{chunkId}.
+     * Phase 2: Atomically activate the version via Firestore Transaction with Optimistic Locking
+     *          on /qbankPacks/{packId} and /qbankPackStatuses/{packId}.
      */
     suspend fun publishApprovedPackToCloud(
         metadata: QBankPackMetadata,
@@ -260,41 +268,15 @@ class CloudSyncRepository(
             require(chunks.size <= 80) { "Pack exceeds 80 chunks safety cap." }
 
             val packRef = db.collection("qbankPacks").document(metadata.packId)
-            val existingPack = packRef.get().await()
-            val batch = db.batch()
+            val statusRef = db.collection("qbankPackStatuses").document(metadata.packId)
+            val versionKey = "v${metadata.packVersion}"
+            val versionChunksCol = packRef.collection("versions").document(versionKey).collection("chunks")
 
-            val packPayload = mutableMapOf<String, Any>(
-                "packId" to metadata.packId,
-                "titleEn" to metadata.titleEn.trim().take(140),
-                "titleAr" to metadata.titleAr.trim().take(140),
-                "country" to metadata.country.trim().take(40),
-                "examTrack" to metadata.examTrack.trim().take(40),
-                "specialty" to metadata.specialty.trim().take(80),
-                "topic" to metadata.topic.trim().take(100),
-                "packVersion" to metadata.packVersion.toLong(),
-                "schemaVersion" to QBankPackEngine.SUPPORTED_SCHEMA_VERSION.toLong(),
-                "language" to metadata.language,
-                "questionCount" to metadata.questionCount.toLong(),
-                "chunkCount" to chunks.size.toLong(),
-                "status" to ContentReviewStatus.APPROVED,
-                "sourceLicenseSummary" to metadata.sourceLicenseSummary.trim().take(500),
-                "contentSha256" to metadata.contentSha256.lowercase(),
-                "reviewedBy" to uid,
-                "reviewedAt" to FieldValue.serverTimestamp(),
-                "reviewNotes" to metadata.reviewNotes.trim().take(1000),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (!existingPack.exists()) {
-                packPayload["createdBy"] = uid
-                packPayload["createdAt"] = FieldValue.serverTimestamp()
-                batch.set(packRef, packPayload)
-            } else {
-                batch.update(packRef, packPayload)
-            }
-
+            // Phase 1: Publish immutable chunks in a batch BEFORE flipping active version
+            val chunkBatch = db.batch()
             chunks.forEach { chunk ->
-                val chunkDocId = "v${metadata.packVersion}_c${chunk.chunkIndex.toString().padStart(3, '0')}"
-                val chunkRef = packRef.collection("chunks").document(chunkDocId)
+                val chunkDocId = "c${chunk.chunkIndex.toString().padStart(3, '0')}"
+                val chunkRef = versionChunksCol.document(chunkDocId)
                 val chunkPayload = mapOf(
                     "packId" to metadata.packId,
                     "packVersion" to metadata.packVersion.toLong(),
@@ -308,12 +290,75 @@ class CloudSyncRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                batch.set(chunkRef, chunkPayload)
+                chunkBatch.set(chunkRef, chunkPayload)
             }
+            chunkBatch.commit().await()
 
-            batch.commit().await()
-            val writesCount = 1 + chunks.size
-            Result.success(writesCount)
+            // Phase 2: Atomic Transaction with Optimistic Locking activating version & statusRevision
+            db.runTransaction { tx ->
+                val existingPack = tx.get(packRef)
+                val existingStatus = tx.get(statusRef)
+                val nextStatusRev = if (existingStatus.exists()) {
+                    (existingStatus.getLong("statusRevision") ?: 1L) + 1L
+                } else {
+                    1L
+                }
+                if (existingPack.exists()) {
+                    val prevVer = existingPack.getLong("packVersion") ?: 0L
+                    require(metadata.packVersion.toLong() > prevVer) {
+                        "Optimistic lock conflict: cloud packVersion=$prevVer >= incoming=${metadata.packVersion}"
+                    }
+                }
+
+                val packPayload = mutableMapOf<String, Any>(
+                    "packId" to metadata.packId,
+                    "titleEn" to metadata.titleEn.trim().take(140),
+                    "titleAr" to metadata.titleAr.trim().take(140),
+                    "country" to metadata.country.trim().take(40),
+                    "examTrack" to metadata.examTrack.trim().take(40),
+                    "specialty" to metadata.specialty.trim().take(80),
+                    "topic" to metadata.topic.trim().take(100),
+                    "packVersion" to metadata.packVersion.toLong(),
+                    "schemaVersion" to QBankPackEngine.SUPPORTED_SCHEMA_VERSION.toLong(),
+                    "language" to metadata.language,
+                    "questionCount" to metadata.questionCount.toLong(),
+                    "chunkCount" to chunks.size.toLong(),
+                    "status" to ContentReviewStatus.APPROVED,
+                    "statusRevision" to nextStatusRev,
+                    "sourceLicenseSummary" to metadata.sourceLicenseSummary.trim().take(500),
+                    "contentSha256" to metadata.contentSha256.lowercase(),
+                    "reviewedBy" to uid,
+                    "reviewedAt" to FieldValue.serverTimestamp(),
+                    "reviewNotes" to metadata.reviewNotes.trim().take(1000),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+
+                if (!existingPack.exists()) {
+                    packPayload["createdBy"] = uid
+                    packPayload["createdAt"] = FieldValue.serverTimestamp()
+                    tx.set(packRef, packPayload)
+                } else {
+                    tx.update(packRef, packPayload)
+                }
+
+                val statusPayload = mapOf(
+                    "packId" to metadata.packId,
+                    "activeVersion" to metadata.packVersion.toLong(),
+                    "status" to ContentReviewStatus.APPROVED,
+                    "statusRevision" to nextStatusRev,
+                    "reviewedBy" to uid,
+                    "reviewedAt" to FieldValue.serverTimestamp(),
+                    "reviewNotes" to metadata.reviewNotes.trim().take(1000),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!existingStatus.exists()) {
+                    tx.set(statusRef, statusPayload)
+                } else {
+                    tx.update(statusRef, statusPayload)
+                }
+            }.await()
+
+            Result.success(chunks.size + 2)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -323,8 +368,8 @@ class CloudSyncRepository(
     }
 
     /**
-     * Admin-only status update for rejecting or quarantining a published cloud pack.
-     * Immediately revokes learner read access to all pack chunks via parent status check in firestore.rules.
+     * Admin-only Transaction update for quarantining/rejecting an already-published pack.
+     * Increments statusRevision deterministically and revokes learner access immediately.
      */
     suspend fun updateCloudPackStatus(
         packId: String,
@@ -339,19 +384,39 @@ class CloudSyncRepository(
             }
             require(reviewNotes.trim().length >= 5) { "Review notes (>= 5 chars) are required." }
             val packRef = db.collection("qbankPacks").document(packId)
-            val snap = packRef.get().await()
-            if (!snap.exists()) {
-                return Result.success(Unit) // Pack was local-only staging; no cloud doc to update
-            }
-            packRef.update(
-                mapOf(
+            val statusRef = db.collection("qbankPackStatuses").document(packId)
+
+            db.runTransaction { tx ->
+                val snap = tx.get(packRef)
+                if (!snap.exists()) return@runTransaction
+                val statusSnap = tx.get(statusRef)
+                val nextRev = (statusSnap.getLong("statusRevision") ?: snap.getLong("statusRevision") ?: 1L) + 1L
+                val activeVer = snap.getLong("packVersion") ?: 1L
+
+                tx.update(
+                    packRef,
+                    mapOf(
+                        "status" to newStatus,
+                        "statusRevision" to nextRev,
+                        "reviewedBy" to uid,
+                        "reviewedAt" to FieldValue.serverTimestamp(),
+                        "reviewNotes" to reviewNotes.trim().take(1000),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                val statusPayload = mapOf(
+                    "packId" to packId,
+                    "activeVersion" to activeVer,
                     "status" to newStatus,
+                    "statusRevision" to nextRev,
                     "reviewedBy" to uid,
                     "reviewedAt" to FieldValue.serverTimestamp(),
                     "reviewNotes" to reviewNotes.trim().take(1000),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+                if (!statusSnap.exists()) tx.set(statusRef, statusPayload) else tx.update(statusRef, statusPayload)
+            }.await()
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -361,9 +426,6 @@ class CloudSyncRepository(
         }
     }
 
-    /**
-     * Single-use atomic voucher redemption verified by Firestore rules Pillar 7 (getAfter).
-     */
     suspend fun redeemVoucherAtomic(rawCode: String): Result<Pair<String, Long>> {
         val uid = requireUserId()
         val code = rawCode.trim().uppercase()
@@ -383,7 +445,6 @@ class CloudSyncRepository(
                 return Result.failure(IllegalStateException("This voucher code has already been redeemed."))
             }
 
-            // Ensure /users/{uid} doc exists before atomic update
             val userRef = db.collection("users").document(uid)
             val userSnap = userRef.get().await()
             if (!userSnap.exists()) {
@@ -436,7 +497,6 @@ class CloudSyncRepository(
         }
     }
 
-    // --- Semantic AI Cache (Layer 1 shared $0 lookup) ---
     suspend fun getSharedAiCache(cacheKey: String): AiCacheDoc? {
         if (auth.currentUser?.uid.isNullOrBlank()) return null
         val path = "aiCache/$cacheKey"
@@ -482,7 +542,6 @@ class CloudSyncRepository(
         }
     }
 
-    // --- Admin Panel Operations (enforced by firestore.rules isAdmin()) ---
     suspend fun generateVoucherBatch(
         count: Int,
         planType: String,

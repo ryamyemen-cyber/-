@@ -16,6 +16,9 @@ interface PharmaDao {
     @Query("SELECT id FROM questions")
     suspend fun getAllQuestionIds(): List<String>
 
+    @Query("SELECT * FROM questions WHERE packId = :packId")
+    suspend fun getQuestionsByPackId(packId: String): List<QuestionEntity>
+
     @Query("SELECT COUNT(*) FROM questions WHERE verificationStatus = 'APPROVED'")
     suspend fun getQuestionCount(): Int
 
@@ -28,7 +31,7 @@ interface PharmaDao {
     @Query("DELETE FROM questions WHERE packId = :packId")
     suspend fun deleteQuestionsByPackId(packId: String)
 
-    // QBank Packs (Cloud-synced + Local Human Review Staging)
+    // Approved / Quarantined QBank Packs
     @Query("SELECT * FROM qbank_packs ORDER BY lastSyncedEpochMs DESC, packId ASC")
     fun observeAllPacks(): Flow<List<QBankPackEntity>>
 
@@ -38,7 +41,7 @@ interface PharmaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPack(pack: QBankPackEntity)
 
-    @Query("UPDATE qbank_packs SET status = :status, reviewedBy = :reviewedBy, reviewedAtEpochMs = :reviewedAt, reviewNotes = :notes WHERE packId = :packId")
+    @Query("UPDATE qbank_packs SET status = :status, reviewedBy = :reviewedBy, reviewedAtEpochMs = :reviewedAt, reviewNotes = :notes, statusRevision = statusRevision + 1 WHERE packId = :packId")
     suspend fun updatePackReviewState(
         packId: String,
         status: String,
@@ -47,20 +50,65 @@ interface PharmaDao {
         notes: String
     )
 
+    // Draft / Pending Human Review Packs (isolated from active learner QBank)
+    @Query("SELECT * FROM qbank_pack_drafts ORDER BY updatedAtEpochMs DESC")
+    fun observeAllDrafts(): Flow<List<QBankPackDraftEntity>>
+
+    @Query("SELECT * FROM qbank_pack_drafts WHERE draftId = :draftId LIMIT 1")
+    suspend fun getDraftById(draftId: String): QBankPackDraftEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDraft(draft: QBankPackDraftEntity)
+
+    @Query("DELETE FROM qbank_pack_drafts WHERE draftId = :draftId")
+    suspend fun deleteDraft(draftId: String)
+
     /**
      * Atomic safe pack upgrade: replaces questions for packId ONLY AFTER all chunks
      * have already been downloaded, parsed, and SHA-256 verified in memory.
-     * If anything fails before this transaction, the previous local version stays intact.
+     * NEVER touches or resets fsrs_cards; preserves historical user FSRS & flags
+     * "updatedScientificBadge" if a question's correctKey changed!
      */
     @Transaction
     suspend fun commitVerifiedPackAtomic(
         pack: QBankPackEntity,
         approvedQuestions: List<QuestionEntity>
     ) {
+        val existingById = getQuestionsByPackId(pack.packId).associateBy { it.id }
+        val flaggedQuestions = approvedQuestions.map { incoming ->
+            val old = existingById[incoming.id]
+            if (old != null && !old.correctKey.equals(incoming.correctKey, ignoreCase = true)) {
+                incoming.copy(updatedScientificBadge = "تم تحديث الإجابة / تنبيه علمي")
+            } else {
+                incoming
+            }
+        }
         deleteQuestionsByPackId(pack.packId)
-        insertQuestions(approvedQuestions)
+        flaggedQuestions.chunked(400).forEach { batch ->
+            insertQuestions(batch)
+        }
         upsertPack(pack)
     }
+
+    // Custom Extensible Doors
+    @Query("SELECT * FROM custom_doors ORDER BY createdAtEpochMs ASC")
+    fun observeCustomDoors(): Flow<List<CustomDoorEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCustomDoor(door: CustomDoorEntity)
+
+    @Query("DELETE FROM custom_doors WHERE doorId = :doorId")
+    suspend fun deleteCustomDoor(doorId: String)
+
+    // Offline Medical & Scientific References
+    @Query("SELECT * FROM medical_references ORDER BY subjectAr ASC, title ASC")
+    fun observeReferences(): Flow<List<ReferenceEntryEntity>>
+
+    @Query("SELECT COUNT(*) FROM medical_references")
+    suspend fun getReferenceCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReferences(items: List<ReferenceEntryEntity>)
 
     // FSRS Cards & Progress
     @Query("SELECT * FROM fsrs_cards")
@@ -109,12 +157,15 @@ interface PharmaDao {
     @Query("SELECT COUNT(*) FROM local_ai_cache")
     suspend fun getAiCacheCount(): Int
 
-    // Offline Sync Outbox (idempotent retry queue for error reports & offline writes)
+    // Offline Sync Outbox
     @Query("SELECT * FROM sync_outbox ORDER BY createdAtEpochMs DESC")
     fun observeOutbox(): Flow<List<SyncOutboxEntity>>
 
     @Query("SELECT * FROM sync_outbox WHERE synced = 0")
     suspend fun getUnsyncedOutbox(): List<SyncOutboxEntity>
+
+    @Query("SELECT COUNT(*) FROM sync_outbox WHERE synced = 0")
+    suspend fun getUnsyncedOutboxCount(): Int
 
     @Query("SELECT * FROM sync_outbox WHERE clientMutationId = :mutationId LIMIT 1")
     suspend fun findOutboxByMutationId(mutationId: String): SyncOutboxEntity?

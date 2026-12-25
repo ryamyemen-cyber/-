@@ -17,7 +17,7 @@ class ExampleRobolectricTest {
     fun `read app name and firebase database id from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("PharmaPath", appName)
+        assertEquals("الأدهم فارما", appName)
 
         val dbId = context.getString(R.string.firestore_database_id)
         assertTrue("firestore_database_id must be configured", dbId.isNotBlank())
