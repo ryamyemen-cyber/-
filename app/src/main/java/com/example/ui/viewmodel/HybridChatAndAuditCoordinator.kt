@@ -17,16 +17,19 @@ import com.example.domain.ScientificAuditAgent
 import com.example.domain.ScientificAuditReport
 import com.example.domain.UniversalSearchHit
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class HybridChatAndAuditCoordinator(
     private val aiTutor: AiTutorRepository,
     private val prefsManager: PreferencesManager,
+    private val currentUserId: String,
     private val scope: CoroutineScope
 ) {
     private val _aiTutorState = MutableStateFlow<AiTutorUiState>(AiTutorUiState.Idle)
@@ -123,6 +126,7 @@ class HybridChatAndAuditCoordinator(
         preferOffline: Boolean,
         currentPrefs: UserPrefsState,
         isOnline: Boolean,
+        isAdmin: Boolean = false,
         allQuestions: List<QuestionItem>,
         references: List<ReferenceEntryEntity>,
         customDoors: List<CustomDoorEntity>
@@ -130,17 +134,26 @@ class HybridChatAndAuditCoordinator(
         val trimmed = userQuestion.trim()
         if (trimmed.isBlank()) return
 
-        val piiCheck = PatientDataRedactor.inspect(trimmed)
-        if (piiCheck.hasPhi && !preferOffline && isOnline) {
-            val cats = piiCheck.matchedCategories.joinToString(", ")
+        val ctx = _aiTutorContext.value
+        val activeQ = _activeQuestionItem.value
+        val piiUser = PatientDataRedactor.inspect(trimmed)
+        val piiPayload = PatientDataRedactor.inspectOutboundPayload(
+            userPrompt = trimmed,
+            questionContextText = ctx.contextText,
+            questionItem = activeQ,
+            historyTexts = _chatMessages.value.map { it.text }
+        )
+
+        if (piiPayload.hasPhi && !preferOffline && isOnline) {
+            val cats = piiPayload.matchedCategories.joinToString(", ")
             val msg = if (currentPrefs.isArabic) {
-                "تم حظر الإرسال السحابي حفاظاً على الخصوصية ($cats): لا تُدخل أسماء مرضى حقيقيين أو أرقام هواتف أو هويات أو أرقام ملفات. استخدم بيانات مجهولة أو الصيدلي الأوفلاين."
+                "تم حظر الإرسال السحابي حفاظاً على الخصوصية ($cats): رُصدت معرّفات شخصية أو مريضية في الاستفسار أو سياق السؤال/المحادثة. أزل المعرّفات أو اعتمد الصيدلي الأوفلاين."
             } else {
-                "Cloud send blocked by Privacy Guard ($cats): Never enter real patient names, phone numbers, national IDs, or file numbers. Anonymize your text or use Offline Pharmacist."
+                "Cloud send blocked by Privacy Guard ($cats): Potential personal/patient identifiers detected in prompt, history, or context. Anonymize or switch to Offline Pharmacist."
             }
             _aiTutorState.value = AiTutorUiState.Error(
                 message = msg,
-                offlineFallbackText = "$msg\n\n${piiCheck.redactedPreview}"
+                offlineFallbackText = "$msg\n\n${piiUser.redactedPreview}"
             )
             return
         }
@@ -159,7 +172,7 @@ class HybridChatAndAuditCoordinator(
                 } else {
                     "Online Gemini limit reached ($limit/day). Switch to unlimited Offline Pharmacist Synthesis or activate Pro."
                 },
-                offlineFallbackText = _aiTutorContext.value.offlineFallbackRationale
+                offlineFallbackText = ctx.offlineFallbackRationale
             )
             return
         }
@@ -167,18 +180,18 @@ class HybridChatAndAuditCoordinator(
         val userMsg = ChatMessage(
             id = "u_${UUID.randomUUID().toString().take(8)}",
             isUser = true,
-            text = if (piiCheck.hasPhi) piiCheck.redactedPreview else trimmed
+            text = if (piiUser.hasPhi) piiUser.redactedPreview else trimmed
         )
         val historySnapshot = _chatMessages.value + userMsg
         _chatMessages.value = historySnapshot
 
         aiJob?.cancel()
         aiJob = scope.launch {
-            val ctx = _aiTutorContext.value
             val lang = if (currentPrefs.isArabic) "ar" else "en"
             aiTutor.askChatStream(
+                ownerUid = currentUserId,
                 questionId = ctx.questionId,
-                questionItem = _activeQuestionItem.value,
+                questionItem = activeQ,
                 questionContext = ctx.contextText,
                 userQuestion = trimmed,
                 chatHistory = historySnapshot,
@@ -189,7 +202,8 @@ class HybridChatAndAuditCoordinator(
                 deepMode = deepMode,
                 isOnline = isOnline,
                 preferOffline = preferOffline,
-                isPro = isPro
+                isPro = isPro,
+                isAdmin = isAdmin
             ).collect { state ->
                 _aiTutorState.value = state
                 when (state) {
@@ -203,7 +217,7 @@ class HybridChatAndAuditCoordinator(
                             isOfflineSynthesis = state.isOfflineSynthesis
                         )
                         if (!state.fromCache && !state.isOfflineSynthesis) {
-                            prefsManager.incrementDailyAiCount()
+                            prefsManager.incrementDailyAiCount(currentUserId)
                         }
                     }
                     is AiTutorUiState.Error -> {
@@ -222,18 +236,21 @@ class HybridChatAndAuditCoordinator(
         }
     }
 
-    fun refreshScientificAudit(
+    suspend fun refreshScientificAudit(
         questions: List<QuestionItem>,
         packs: List<QBankPackEntity>,
         drafts: List<QBankPackDraftEntity>,
         references: List<ReferenceEntryEntity>
     ) {
-        _auditReport.value = ScientificAuditAgent.runFullAudit(
-            questions = questions,
-            packs = packs,
-            drafts = drafts,
-            references = references
-        )
+        val report = withContext(Dispatchers.Default) {
+            ScientificAuditAgent.runFullAudit(
+                questions = questions,
+                packs = packs,
+                drafts = drafts,
+                references = references
+            )
+        }
+        _auditReport.value = report
     }
 
     fun runUniversalSearch(

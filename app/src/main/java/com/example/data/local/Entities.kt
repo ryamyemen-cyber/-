@@ -56,7 +56,9 @@ data class QuestionEntity(
     val updatedScientificBadge: String = "",
     val customDoorId: String = "",
     // Room v4 column: explicit content provenance tier
-    val provenanceTier: String = ContentProvenanceTier.CURATED_CLINICAL_SEED
+    val provenanceTier: String = ContentProvenanceTier.CURATED_CLINICAL_SEED,
+    // Room v5 column: '' for shared curriculum packs, non-blank UID for private user-authored questions
+    val ownerUid: String = ""
 ) {
     fun toDomain(): QuestionItem {
         val distractors = buildMap<String, BilingualText> {
@@ -122,7 +124,8 @@ data class QuestionEntity(
             reviewedBy: String = "curated_clinical_seed",
             reviewNotes: String = "",
             updatedScientificBadge: String = q.updatedScientificBadge,
-            provenanceTier: String = q.provenanceTier
+            provenanceTier: String = q.provenanceTier,
+            ownerUid: String = ""
         ): QuestionEntity {
             val opts = q.resolvedOptions()
             val optJson = QBankPackEngine.serializeOptionsJson(opts)
@@ -170,7 +173,8 @@ data class QuestionEntity(
                 contentSha256 = qHash,
                 updatedScientificBadge = updatedScientificBadge,
                 customDoorId = q.customDoorId,
-                provenanceTier = provenanceTier
+                provenanceTier = provenanceTier,
+                ownerUid = ownerUid
             )
         }
     }
@@ -230,11 +234,12 @@ data class QBankPackDraftEntity(
 )
 
 /**
- * Extensible user-created Doors / Pharmacy Sections (أبواب إضافية قابلة للإضافة).
+ * Extensible user-created Doors / Pharmacy Sections scoped strictly per UID.
  */
-@Entity(tableName = "custom_doors")
+@Entity(tableName = "custom_doors", primaryKeys = ["ownerUid", "doorId"])
 data class CustomDoorEntity(
-    @PrimaryKey val doorId: String,
+    val ownerUid: String = "",
+    val doorId: String,
     val titleAr: String,
     val titleEn: String,
     val descriptionAr: String,
@@ -257,9 +262,10 @@ data class ReferenceEntryEntity(
     val isMissingAlert: Boolean = false
 )
 
-@Entity(tableName = "fsrs_cards")
+@Entity(tableName = "fsrs_cards", primaryKeys = ["ownerUid", "questionId"])
 data class FsrsCardEntity(
-    @PrimaryKey val questionId: String,
+    val ownerUid: String = "",
+    val questionId: String,
     val stability: Double = 0.0,
     val difficulty: Double = 5.0,
     val reps: Int = 0,
@@ -271,12 +277,16 @@ data class FsrsCardEntity(
     val isBookmarked: Boolean = false,
     val lastCorrect: Boolean = false,
     val totalAttempts: Int = 0,
-    val correctAttempts: Int = 0
+    val correctAttempts: Int = 0,
+    val syncedAttempts: Int = 0,
+    val syncedCorrect: Int = 0,
+    val bookmarkUpdatedAtEpochMs: Long = 0L
 )
 
 @Entity(tableName = "exam_attempts")
 data class ExamAttemptEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val ownerUid: String = "",
     val trackCode: String,
     val score: Int,
     val total: Int,
@@ -285,16 +295,20 @@ data class ExamAttemptEntity(
     val summaryNote: String = ""
 )
 
-@Entity(tableName = "calc_accuracy")
+@Entity(tableName = "calc_accuracy", primaryKeys = ["ownerUid", "topicId"])
 data class CalcAccuracyEntity(
-    @PrimaryKey val topicId: String,
+    val ownerUid: String = "",
+    val topicId: String,
     val attempts: Int = 0,
-    val correctCount: Int = 0
+    val correctCount: Int = 0,
+    val syncedAttempts: Int = 0,
+    val syncedCorrect: Int = 0
 )
 
 @Entity(tableName = "expiry_stock")
 data class ExpiryStockEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val ownerUid: String = "",
     val drugName: String,
     val batchNumber: String,
     val quantity: Int,
@@ -302,9 +316,10 @@ data class ExpiryStockEntity(
     val notes: String = ""
 )
 
-@Entity(tableName = "local_ai_cache")
+@Entity(tableName = "local_ai_cache", primaryKeys = ["ownerUid", "cacheKey"])
 data class LocalAiCacheEntity(
-    @PrimaryKey val cacheKey: String,
+    val ownerUid: String = "",
+    val cacheKey: String,
     val questionId: String,
     val intent: String,
     val language: String,
@@ -316,6 +331,7 @@ data class LocalAiCacheEntity(
 @Entity(tableName = "sync_outbox")
 data class SyncOutboxEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val ownerUid: String = "",
     val reportType: String,
     val questionId: String,
     val details: String,

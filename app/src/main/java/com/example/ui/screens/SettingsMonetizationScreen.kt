@@ -518,17 +518,17 @@ private fun LegalDocumentScreen(
             bi(
                 isArabic,
                 """
-                1. مبدأ عدم جمع بيانات المرضى (Zero-PHI): تطبيق PharmaPath (مسار الصيدلة) مصمم حصرياً للتعليم الصيدلاني والتدريب على اختبارات المزاولة والأدوات المرجعية. يُمنع إدخال أي أسماء أو أرقام هوية أو بيانات صحية شخصية لمرضى حقيقيين.
-                2. التخزين المحلي أوفلاين (Offline-First): تُحفظ جميع بطاقات FSRS-6 ونتائج الحسابات وسجل صلاحية الأصناف (FEFO) محلياً على جهازك داخل قاعدة بيانات Room المشفرة بنظام التشغيل.
-                3. المزامنة السحابية المحدودة: عند تسجيل الدخول بحساب Google، يُحفظ مستند واحد مضغوط لتقدمك الدراسي وحالة اشتراكك عبر Firebase Firestore محمي بقواعد أمان صارمة (Zero-Trust) لا تسمح لأي مستخدم آخر بالوصول لبياناتك.
-                4. الذكاء الاصطناعي والشفافية: تُرسل استفساراتك التعليمية فقط إلى Firebase AI Logic عند تفعيل الرفيق الذكي ولا نبيع بياناتك لأي جهة إعلانية أو طرف ثالث.
+                1. مبدأ عدم جمع بيانات المرضى (Zero-PHI): تطبيق الأدهم فارما (PharmaPath) مصمم حصرياً للتعليم الصيدلاني والتدريب على اختبارات المزاولة والأدوات المرجعية. يُمنع إدخال أي أسماء أو أرقام هوية أو بيانات صحية شخصية لمرضى حقيقيين.
+                2. التخزين المحلي والنسخ الاحتياطي للنظام (Offline-First & Android Backup): تُحفظ بيانات كل مستخدم بمعرّف حسابه المستقل (UID) داخل قاعدة بيانات Room (`pharmapath_offline_v1.db` وتشمل بطاقات FSRS-6 ومحاولات الاختبار والحسابات وسجل FEFO والكاش المحلي) وتفضيلات DataStore (`pharmapath_prefs.preferences_pb`)، وتخضع للنسخ الاحتياطي/النقل المشفّر بنظام أندرويد، مع استثناء رموز المصادقة وApp Check.
+                3. المزامنة السحابية المحدودة: عند تسجيل الدخول بحساب Google، تُزامن حالة التقدم وصفحات FSRS-6 عبر Firebase Firestore محميةً بقواعد أمان صارمة (Zero-Trust) لا تسمح لأي مستخدم آخر بالوصول لبياناتك.
+                4. الذكاء الاصطناعي والشفافية: يفحص الحارس الوقائي كل الاستفسار والسياق قبل أي اتصال سحابي؛ وتُعالج الاستفسارات التعليمية المسموحة عبر Firebase AI Logic بحصة يومية مضبوطة بالخادم، ولا نبيع بياناتك لأي جهة إعلانية أو طرف ثالث.
                 5. حذف الحساب: يمكنك طلب حذف حسابك وبياناتك السحابية في أي وقت عبر التواصل مع فريق الدعم.
                 """.trimIndent(),
                 """
-                1. Strict Zero-PHI Architecture: PharmaPath is strictly an educational pharmacy licensure prep and clinical reference tool. Never enter real patient names, national IDs, or Protected Health Information (PHI).
-                2. Offline-First Storage: Your FSRS-6 progress, calculation accuracy, and FEFO stock expiry tracker are stored locally on your device in Room database.
-                3. Minimal Cloud Sync: When signed in with Google, only a single compact study-progress document is synced to Firebase Firestore, protected by strict per-user Zero-Trust security rules.
-                4. AI Transparency: Educational study prompts sent to the AI Study Companion are processed via Firebase AI Logic with App Check. We never sell user data.
+                1. Strict Zero-PHI Architecture: Al-Adham Pharma is strictly an educational pharmacy licensure prep and clinical reference tool. Never enter real patient names, national IDs, phone numbers, or Protected Health Information (PHI).
+                2. Offline-First Storage & Android Backup Policy: Per-UID study data (FSRS-6 cards, exam attempts, calc accuracy, FEFO expiry stock, local AI cache) in Room (`pharmapath_offline_v1.db`) and DataStore preferences (`pharmapath_prefs.preferences_pb`) participate in encrypted Android Auto Backup / device transfer while excluding Firebase Auth & App Check SharedPreferences.
+                3. Minimal Cloud Sync: When signed in with Google, compact user progress and paged FSRS-6 `syncState` snapshots sync to Firebase Firestore protected by strict per-user Zero-Trust security rules.
+                4. AI Transparency & Privacy Guard: Outbound prompts, active question context, and chat history are screened client-side before leaving the device; allowed educational prompts run via Firebase AI Logic under server-enforced daily UTC quotas. We never sell user data.
                 5. Account & Data Deletion: You may request deletion of your cloud profile at any time by contacting support.
                 """.trimIndent()
             )

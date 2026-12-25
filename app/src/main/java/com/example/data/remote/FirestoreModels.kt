@@ -64,6 +64,7 @@ data class AiCacheDoc(
     val questionId: String = "",
     val intent: String = "",
     val language: String = "ar",
+    val contextHash: String = "",
     val responseText: String = "",
     val modelUsed: String = "",
     val createdBy: String = "",
@@ -140,5 +141,8 @@ data class StudySyncSnapshotDoc(
     val calcJson: String = "[]",
     val attemptsJson: String = "[]",
     val cardCount: Long = 0L,
+    val totalCardCount: Long = 0L,
+    val pageCount: Long = 1L,
+    val revision: Long = 1L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

@@ -251,7 +251,7 @@ class QBankSyncCoordinator(
     }
 
     private suspend fun collectKnownAndPendingQuestionIds(excludingDraftId: String? = null): Set<String> {
-        val ids = dao.getAllQuestionIds().toMutableSet()
+        val ids = dao.getAllQuestionIds(currentUserId).toMutableSet()
         val drafts = dao.observeAllDrafts().first()
         for (draft in drafts) {
             if (draft.draftId == excludingDraftId) continue
@@ -555,18 +555,20 @@ class QBankSyncCoordinator(
             customDoorId = customDoorId.trim(),
             provenanceTier = ContentProvenanceTier.USER_AUTHORED
         )
-        val existingUserPack = dao.getPackById("user_authored_v1")
-        val existingQuestions = dao.getQuestionsByPackId("user_authored_v1")
+        val userPackId = "user_authored_${currentUserId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(24)}"
+        val existingUserPack = dao.getPackById(userPackId)
+        val existingQuestions = dao.getQuestionsByPackId(userPackId)
         val updatedEntities = existingQuestions + QuestionEntity.fromDomain(
             q = item,
-            packId = "user_authored_v1",
+            packId = userPackId,
             reviewedBy = currentUserId,
-            provenanceTier = ContentProvenanceTier.USER_AUTHORED
+            provenanceTier = ContentProvenanceTier.USER_AUTHORED,
+            ownerUid = currentUserId
         )
         val userPackSha = QBankPackEngine.computePackChecksum(updatedEntities.map { it.toDomain() })
         dao.commitVerifiedPackAtomic(
             pack = QBankPackEntity(
-                packId = "user_authored_v1",
+                packId = userPackId,
                 titleEn = "My Custom Authored Questions",
                 titleAr = "أسئلتي وإضافاتي الخاصة",
                 country = "LOCAL",
@@ -605,6 +607,7 @@ class QBankSyncCoordinator(
         val doorId = "door_${UUID.randomUUID().toString().take(8)}"
         dao.upsertCustomDoor(
             CustomDoorEntity(
+                ownerUid = currentUserId,
                 doorId = doorId,
                 titleAr = titleAr.trim().ifBlank { titleEn.trim() },
                 titleEn = titleEn.trim().ifBlank { titleAr.trim() },
@@ -617,6 +620,6 @@ class QBankSyncCoordinator(
     }
 
     suspend fun deleteCustomDoor(doorId: String) {
-        dao.deleteCustomDoor(doorId)
+        dao.deleteCustomDoor(currentUserId, doorId)
     }
 }

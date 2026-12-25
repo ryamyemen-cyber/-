@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Implicitly excludes all other files (including Firebase Auth/AppCheck SharedPreferences and SQLite WAL/SHM journals) -->
+    <!-- Explicit Android Auto Backup policy (documented in Privacy Policy & README):
+         Includes full per-UID Room database (pharmapath_offline_v1.db) and DataStore preferences.
+         Excludes Firebase Auth / App Check SharedPreferences and SQLite WAL/SHM journals. -->
     <include domain="database" path="pharmapath_offline_v1.db" />
     <include domain="file" path="datastore/pharmapath_prefs.preferences_pb" />
 </full-backup-content>

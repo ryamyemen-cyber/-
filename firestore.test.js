@@ -5,6 +5,15 @@ const {
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
+const crypto = require("node:crypto");
+
+function computeAiCacheKey(questionId, intent, language, contextHash) {
+  return crypto
+    .createHash("sha256")
+    .update(`v3|${questionId}|${intent}|${language}|${contextHash}`, "utf8")
+    .digest("hex")
+    .toLowerCase();
+}
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -359,7 +368,7 @@ test("5. Atomic voucher creation by verified admin & single-use redemption by us
   );
 });
 
-test("6. Error reports & AI cache permissions", async () => {
+test("6. Error reports & anti-poisoning /aiCache permissions", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const adminDb = testEnv
@@ -382,32 +391,69 @@ test("6. Error reports & AI cache permissions", async () => {
   await assertFails(aliceDb.collection("errorReports").get());
   await assertSucceeds(adminDb.collection("errorReports").get());
 
-  await assertSucceeds(
-    aliceDb.collection("aiCache").doc("a".repeat(64)).set({
+  const validContextHash = "0123456789abcdef01234567";
+  const validCacheKey = computeAiCacheKey("PHARM-0001", "mcq_explain_fast", "ar", validContextHash);
+
+  // Normal learner CANNOT poison shared /aiCache even with a valid key
+  await assertFails(
+    aliceDb.collection("aiCache").doc(validCacheKey).set({
       questionId: "PHARM-0001",
       intent: "mcq_explain_fast",
       language: "ar",
-      responseText: "الشرح التعليمي المبسط لآلية عمل الدواء...",
+      contextHash: validContextHash,
+      responseText: "محاولة تسميم الكاش المشترك بإجابة خاطئة...",
       modelUsed: "gemini-3.5-flash-lite",
       createdBy: ALICE_UID,
       createdAt: now,
       updatedAt: now,
     })
   );
-  // General free-text prompts CANNOT be written to shared aiCache
+
+  // Even admin CANNOT write an entry whose document ID disagrees with SHA-256 preimage
   await assertFails(
-    aliceDb.collection("aiCache").doc("b".repeat(64)).set({
-      questionId: "GENERAL",
-      intent: "my secret patient chat",
+    adminDb.collection("aiCache").doc("f".repeat(64)).set({
+      questionId: "PHARM-0001",
+      intent: "mcq_explain_fast",
       language: "ar",
+      contextHash: validContextHash,
+      responseText: "Mismatched cacheKey document id must be rejected.",
+      modelUsed: "gemini-3.5-flash-lite",
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // General free-text prompts CANNOT be written to shared aiCache even by admin
+  await assertFails(
+    adminDb.collection("aiCache").doc(computeAiCacheKey("GENERAL", "mcq_explain_fast", "ar", validContextHash)).set({
+      questionId: "GENERAL",
+      intent: "mcq_explain_fast",
+      language: "ar",
+      contextHash: validContextHash,
       responseText: "Response text here...",
       modelUsed: "gemini-3.5-flash-lite",
-      createdBy: ALICE_UID,
+      createdBy: ADMIN_UID,
       createdAt: now,
       updatedAt: now,
     })
   );
-  await assertSucceeds(bobDb.collection("aiCache").doc("a".repeat(64)).get());
+
+  // Verified Admin write with exact canonical cacheKey succeeds & learners can read
+  await assertSucceeds(
+    adminDb.collection("aiCache").doc(validCacheKey).set({
+      questionId: "PHARM-0001",
+      intent: "mcq_explain_fast",
+      language: "ar",
+      contextHash: validContextHash,
+      responseText: "الشرح التعليمي المبسط والموثق لآلية عمل الدواء...",
+      modelUsed: "gemini-3.5-flash-lite",
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(bobDb.collection("aiCache").doc(validCacheKey).get());
   await assertFails(bobDb.collection("aiCache").get());
 });
 
@@ -486,10 +532,11 @@ test("7. activeVersion chunk gating: pre-activation v2 denied & old v1 revoked a
   );
 });
 
-test("8. Server-enforced daily AI quota & FSRS syncState isolation", async () => {
+test("8. Server-enforced UTC daily AI quota & paged FSRS syncState isolation", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const now = new Date(Date.now() - 2000);
+  const serverTodayUtc = new Date().toISOString().slice(0, 10);
 
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).set({
@@ -508,8 +555,26 @@ test("8. Server-enforced daily AI quota & FSRS syncState isolation", async () =>
     })
   );
 
-  const quotaRef = aliceDb.collection("users").doc(ALICE_UID).collection("quotas").doc("2026-12-25");
-  await assertSucceeds(quotaRef.set({ userId: ALICE_UID, dayKey: "2026-12-25", count: 1, updatedAt: now }));
+  // Manipulated past/future dates MUST fail serverUtcDayKey() check!
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("quotas").doc("2099-01-01").set({
+      userId: ALICE_UID,
+      dayKey: "2099-01-01",
+      count: 1,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("quotas").doc("2020-01-01").set({
+      userId: ALICE_UID,
+      dayKey: "2020-01-01",
+      count: 1,
+      updatedAt: now,
+    })
+  );
+
+  const quotaRef = aliceDb.collection("users").doc(ALICE_UID).collection("quotas").doc(serverTodayUtc);
+  await assertSucceeds(quotaRef.set({ userId: ALICE_UID, dayKey: serverTodayUtc, count: 1, updatedAt: now }));
   await assertSucceeds(quotaRef.update({ count: 2, updatedAt: now }));
   // Cannot jump or reset or delete quota
   await assertFails(quotaRef.update({ count: 1, updatedAt: now }));
@@ -521,7 +586,7 @@ test("8. Server-enforced daily AI quota & FSRS syncState isolation", async () =>
   await assertSucceeds(quotaRef.update({ count: 5, updatedAt: now }));
   await assertFails(quotaRef.update({ count: 6, updatedAt: now }));
 
-  // FSRS syncState snapshot isolation
+  // Paged FSRS syncState snapshot isolation
   const syncRef = aliceDb.collection("users").doc(ALICE_UID).collection("syncState").doc("fsrs_snapshot");
   await assertSucceeds(
     syncRef.set({
@@ -531,6 +596,9 @@ test("8. Server-enforced daily AI quota & FSRS syncState isolation", async () =>
       calcJson: "[]",
       attemptsJson: "[]",
       cardCount: 1,
+      totalCardCount: 1,
+      pageCount: 1,
+      revision: 1,
       updatedAt: now,
     })
   );

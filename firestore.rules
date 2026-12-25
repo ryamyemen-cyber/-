@@ -73,6 +73,12 @@ service cloud.firestore {
         ? 50 : 5;
     }
 
+    function serverUtcDayKey() {
+      return string(request.time.year()) + '-' +
+        (request.time.month() < 10 ? '0' : '') + string(request.time.month()) + '-' +
+        (request.time.day() < 10 ? '0' : '') + string(request.time.day());
+    }
+
     function isValidDayKey(dayKey) {
       return dayKey is string && dayKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
     }
@@ -80,6 +86,7 @@ service cloud.firestore {
     function isValidAiQuota(data, userId, dayKey) {
       return data.userId == userId &&
              data.dayKey == dayKey &&
+             dayKey == serverUtcDayKey() &&
              data.count is int &&
              data.count >= 1 &&
              data.count <= maxDailyAiQuota(userId) &&
@@ -94,6 +101,9 @@ service cloud.firestore {
              data.calcJson is string && data.calcJson.size() <= 20000 &&
              data.attemptsJson is string && data.attemptsJson.size() <= 60000 &&
              data.cardCount is int && data.cardCount >= 0 && data.cardCount <= 10000 &&
+             (!('totalCardCount' in data) || (data.totalCardCount is int && data.totalCardCount >= 0 && data.totalCardCount <= 50000)) &&
+             (!('pageCount' in data) || (data.pageCount is int && data.pageCount >= 1 && data.pageCount <= 50)) &&
+             (!('revision' in data) || (data.revision is int && data.revision >= 1 && data.revision <= 1000000)) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -119,12 +129,15 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    function isValidAiCacheEntry(data) {
+    function isValidAiCacheEntry(data, cacheKey) {
       return data.questionId is string &&
              data.questionId != 'GENERAL' &&
              data.questionId.matches('^[a-zA-Z0-9_\\-]{3,64}$') &&
              data.intent in ['mcq_explain_fast', 'mcq_explain_deep', 'mcq_distractors'] &&
              data.language in ['ar', 'en'] &&
+             data.contextHash is string &&
+             data.contextHash.matches('^[0-9a-f]{24}$') &&
+             hashing.sha256('v3|' + data.questionId + '|' + data.intent + '|' + data.language + '|' + data.contextHash).toHexString().lower() == cacheKey &&
              data.responseText is string && data.responseText.size() >= 5 && data.responseText.size() <= 6000 &&
              data.modelUsed is string && data.modelUsed.size() >= 2 && data.modelUsed.size() <= 64 &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
@@ -284,7 +297,7 @@ service cloud.firestore {
                                  ]) &&
                                  incoming().keys().hasOnly([
                                    'userId', 'schemaVersion', 'cardsJson', 'calcJson',
-                                   'attemptsJson', 'cardCount', 'updatedAt'
+                                   'attemptsJson', 'cardCount', 'totalCardCount', 'pageCount', 'revision', 'updatedAt'
                                  ]) &&
                                  isValidSyncSnapshot(incoming(), userId);
         allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
@@ -366,25 +379,39 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(voucherId);
     }
 
-    // --- 4. Shared Canonical MCQ AI Cache (/aiCache/{cacheKey}) ---
+    // --- 4. Shared Canonical MCQ AI Cache (/aiCache/{cacheKey}) — Admin-Curated & Hash-Verified ---
     match /aiCache/{cacheKey} {
       allow get: if isSignedIn() && isValidId(cacheKey);
       allow list: if false;
 
-      allow create: if isSignedIn() &&
-                       isValidId(cacheKey) &&
+      allow create: if isAdmin() &&
+                       isValidSha256(cacheKey) &&
                        incoming().createdBy == request.auth.uid &&
                        incoming().keys().hasAll([
-                         'questionId', 'intent', 'language', 'responseText',
+                         'questionId', 'intent', 'language', 'contextHash', 'responseText',
                          'modelUsed', 'createdBy', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'questionId', 'intent', 'language', 'responseText',
+                         'questionId', 'intent', 'language', 'contextHash', 'responseText',
                          'modelUsed', 'createdBy', 'createdAt', 'updatedAt'
                        ]) &&
-                       isValidAiCacheEntry(incoming());
+                       isValidAiCacheEntry(incoming(), cacheKey);
 
-      allow update, delete: if isAdmin() && isValidId(cacheKey);
+      allow update: if isAdmin() &&
+                       isValidSha256(cacheKey) &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().questionId == existing().questionId &&
+                       incoming().intent == existing().intent &&
+                       incoming().language == existing().language &&
+                       incoming().contextHash == existing().contextHash &&
+                       incoming().keys().hasOnly([
+                         'questionId', 'intent', 'language', 'contextHash', 'responseText',
+                         'modelUsed', 'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAiCacheEntry(incoming(), cacheKey);
+
+      allow delete: if isAdmin() && isValidId(cacheKey);
     }
 
     // --- 5. Isolated Pack Status & Optimistic Lock Revision (/qbankPackStatuses/{packId}) ---

@@ -69,13 +69,14 @@
         "questionId": { "type": "string" },
         "intent": { "type": "string" },
         "language": { "type": "string", "enum": ["ar", "en"] },
+        "contextHash": { "type": "string" },
         "responseText": { "type": "string" },
         "modelUsed": { "type": "string" },
         "createdBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["questionId", "intent", "language", "responseText", "modelUsed", "createdBy", "createdAt", "updatedAt"]
+      "required": ["questionId", "intent", "language", "contextHash", "responseText", "modelUsed", "createdBy", "createdAt", "updatedAt"]
     },
     "QBankPack": {
       "title": "QBankPack",
@@ -172,6 +173,9 @@
         "calcJson": { "type": "string" },
         "attemptsJson": { "type": "string" },
         "cardCount": { "type": "integer" },
+        "totalCardCount": { "type": "integer" },
+        "pageCount": { "type": "integer" },
+        "revision": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "schemaVersion", "cardsJson", "calcJson", "attemptsJson", "cardCount", "updatedAt"]

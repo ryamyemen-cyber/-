@@ -43,9 +43,9 @@ class AtlasSearchAuditAndSeedTest {
             assertTrue("Expected 2400+ seeded offline questions, got $qCount", qCount >= 2400)
             assertTrue("Expected >= 15 medical references, got $refCount", refCount >= 15)
 
-            val qs = dao.observeQuestions().first().map { it.toDomain() }
+            val qs = dao.observeQuestions("test_uid").first().map { it.toDomain() }
             val refs = dao.observeReferences().first()
-            val doors = dao.observeCustomDoors().first()
+            val doors = dao.observeCustomDoors("test_uid").first()
 
             // Offline Search Lens hits across Drug Families, Plants, Lab Values, Rx/LASA & QBank
             val lisinoprilHits = OfflineSearchEngine.searchAll("Lisinopril", qs, refs, doors)
@@ -138,6 +138,7 @@ class AtlasSearchAuditAndSeedTest {
             // User studies question UPD-001 and builds FSRS history
             dao.upsertFsrsCard(
                 FsrsCardEntity(
+                    ownerUid = "test_uid",
                     questionId = "UPD-001",
                     stability = 14.5,
                     difficulty = 4.2,
@@ -156,7 +157,7 @@ class AtlasSearchAuditAndSeedTest {
             )
 
             // Verify FSRS card was NOT wiped AND updatedScientificBadge was stamped
-            val fsrsAfter = dao.getFsrsCard("UPD-001")!!
+            val fsrsAfter = dao.getFsrsCard("test_uid", "UPD-001")!!
             assertEquals(5, fsrsAfter.reps)
             assertEquals(14.5, fsrsAfter.stability, 1e-6)
             assertTrue(fsrsAfter.isBookmarked)

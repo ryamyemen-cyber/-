@@ -68,11 +68,21 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all { testTask ->
-        // Offline CI/container environments lack cached Robolectric SDK 36 android-all-instrumented jars.
-        // Run with -PincludeRobolectric=true whenever Maven network access / Robolectric SDK cache is available.
-        if (!project.hasProperty("includeRobolectric")) {
-          testTask.exclude("**/*RobolectricTest.class")
+        val excludedReason = if (project.hasProperty("excludeRobolectric")) {
+          testTask.exclude("**/*RobolectricTest.class", "**/*RoomAndSeedTest.class")
+          "Explicit -PexcludeRobolectric=true"
+        } else {
+          "None (all Unit & Robolectric tests enabled)"
         }
+        testTask.afterSuite(KotlinClosure2<TestDescriptor, TestResult, Unit>({ desc, result ->
+          if (desc.parent == null) {
+            println(
+              "TEST REPORT [${testTask.path}] -> Total: ${result.testCount}, " +
+                "Passed: ${result.successfulTestCount}, Failed: ${result.failedTestCount}, " +
+                "Skipped: ${result.skippedTestCount}, Excluded: $excludedReason"
+            )
+          }
+        }))
       }
     }
   }

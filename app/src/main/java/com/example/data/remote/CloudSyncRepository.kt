@@ -19,24 +19,58 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
+
+data class StudySyncPullBundle(
+    val cloudCards: List<FsrsCardEntity>,
+    val cloudCalcs: List<CalcAccuracyEntity>,
+    val cloudAttempts: List<ExamAttemptEntity>,
+    val pageCount: Int,
+    val revision: Long
+)
+
+data class StudySyncPushOutcome(
+    val mergedCards: List<FsrsCardEntity>,
+    val mergedCalcs: List<CalcAccuracyEntity>,
+    val newAttempts: List<ExamAttemptEntity>,
+    val totalCardCount: Int,
+    val pageCount: Int
+)
+
+internal object VoucherCodeGenerator {
+    private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    private val secureRandom = SecureRandom()
+
+    fun generateUniqueCodes(count: Int): List<String> {
+        val safeCount = count.coerceIn(1, 20)
+        val codes = LinkedHashSet<String>(safeCount)
+        while (codes.size < safeCount) {
+            val seg1 = (1..4).map { ALPHABET[secureRandom.nextInt(ALPHABET.length)] }.joinToString("")
+            val seg2 = (1..4).map { ALPHABET[secureRandom.nextInt(ALPHABET.length)] }.joinToString("")
+            val seg3 = (1..4).map { ALPHABET[secureRandom.nextInt(ALPHABET.length)] }.joinToString("")
+            codes.add("PHARM-$seg1-$seg2-$seg3")
+        }
+        return codes.toList()
+    }
+}
 
 /**
  * Ultra-low-read Firestore sync repository engineered for $0 Spark Tier limits:
  * - Single compact document /users/{uid} (< 15 KB)
- * - Hybrid Versioned QBank architecture:
- *   1. Immutable chunks published first under /qbankPacks/{packId}/versions/v{version}/chunks/{chunkId}
- *   2. Active version & status activated atomically via Transaction with Optimistic Locking
- *      on both /qbankPacks/{packId} and /qbankPackStatuses/{packId}
- * - Quarantine revokes learner read access immediately via /qbankPackStatuses/{packId}
+ * - Transactional paged StudySync snapshots under /users/{uid}/syncState/{fsrs_snapshot, fsrs_page_N}
+ * - UTC day-keyed server-enforced AI quotas matching firestore.rules serverUtcDayKey()
+ * - Hybrid Versioned QBank architecture with immutable chunks & optimistic locking
+ * - SecureRandom voucher batch generation
  */
 class CloudSyncRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
-) {
+) : CloudAiTutorGateway {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -161,28 +195,39 @@ class CloudSyncRepository(
         }
     }
 
-    suspend fun pullStudySyncSnapshot(): Result<StudySyncSnapshotDoc?> {
+    suspend fun pullStudySyncPages(): Result<StudySyncPullBundle?> {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: return Result.failure(IllegalStateException("Not authenticated"))
-        val path = "users/$uid/syncState/fsrs_snapshot"
+        val path = "users/$uid/syncState"
         return try {
             val snap = db.collection("users").document(uid)
-                .collection("syncState").document("fsrs_snapshot")
+                .collection("syncState")
+                .limit(50)
                 .get().await()
-            if (!snap.exists()) {
-                Result.success(null)
-            } else {
-                Result.success(
-                    snap.toObject(
-                        StudySyncSnapshotDoc::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                )
+            if (snap.isEmpty) {
+                return Result.success(null)
             }
+            val docs = snap.toObjects(StudySyncSnapshotDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val primary = docs.firstOrNull { it.id == "fsrs_snapshot" } ?: docs.first()
+            val allCloudCards = docs
+                .sortedBy { if (it.id == "fsrs_snapshot") "" else it.id }
+                .flatMap { StudySyncCodec.decodeFsrsCardsJson(it.cardsJson) }
+            val mergedCloudCards = if (allCloudCards.isEmpty()) emptyList() else StudySyncCodec.mergeFsrsCards(emptyList(), allCloudCards)
+            val calcs = StudySyncCodec.decodeCalcAccuracyJson(primary.calcJson)
+            val attempts = StudySyncCodec.decodeExamAttemptsJson(primary.attemptsJson)
+            Result.success(
+                StudySyncPullBundle(
+                    cloudCards = mergedCloudCards,
+                    cloudCalcs = calcs,
+                    cloudAttempts = attempts,
+                    pageCount = docs.size,
+                    revision = primary.revision.coerceAtLeast(1L)
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, path)
+            handleFirestoreError(e, OperationType.LIST, path)
             Result.failure(e)
         }
     }
@@ -191,28 +236,113 @@ class CloudSyncRepository(
         cards: List<FsrsCardEntity>,
         calcs: List<CalcAccuracyEntity>,
         attempts: List<ExamAttemptEntity>
-    ): Result<Unit> {
+    ): Result<StudySyncPushOutcome> {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: return Result.failure(IllegalStateException("Not authenticated"))
+        val syncCol = db.collection("users").document(uid).collection("syncState")
+        val primaryRef = syncCol.document("fsrs_snapshot")
         val path = "users/$uid/syncState/fsrs_snapshot"
         return try {
-            val cardsJson = StudySyncCodec.encodeFsrsCardsJson(cards)
-            val calcJson = StudySyncCodec.encodeCalcAccuracyJson(calcs)
-            val attemptsJson = StudySyncCodec.encodeExamAttemptsJson(attempts)
-            val payload = mapOf(
-                "userId" to uid,
-                "schemaVersion" to StudySyncCodec.SNAPSHOT_SCHEMA_VERSION,
-                "cardsJson" to cardsJson,
-                "calcJson" to calcJson,
-                "attemptsJson" to attemptsJson,
-                "cardCount" to cards.size.coerceIn(0, 10000).toLong(),
-                "updatedAt" to FieldValue.serverTimestamp()
+            // Read any existing overflow pages before transaction
+            val existingDocs = runCatching {
+                syncCol.limit(50).get().await()
+                    .toObjects(StudySyncSnapshotDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.getOrDefault(emptyList())
+            val overflowCloudCards = existingDocs
+                .filter { it.id != "fsrs_snapshot" }
+                .flatMap { StudySyncCodec.decodeFsrsCardsJson(it.cardsJson) }
+
+            data class TxResult(
+                val outcome: StudySyncPushOutcome,
+                val overflowPages: List<com.example.domain.EncodedFsrsPage>,
+                val staleDocIds: List<String>
             )
-            db.collection("users").document(uid)
-                .collection("syncState").document("fsrs_snapshot")
-                .set(payload)
-                .await()
-            Result.success(Unit)
+
+            val txResult = db.runTransaction { tx ->
+                val primarySnap = tx.get(primaryRef)
+                val prevDoc = if (primarySnap.exists()) {
+                    primarySnap.toObject(StudySyncSnapshotDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } else null
+
+                val txCloudCards = buildList {
+                    if (prevDoc != null) addAll(StudySyncCodec.decodeFsrsCardsJson(prevDoc.cardsJson))
+                    addAll(overflowCloudCards)
+                }
+                val mergedCards = StudySyncCodec.mergeFsrsCards(cards, txCloudCards)
+
+                val cloudCalcs = prevDoc?.let { StudySyncCodec.decodeCalcAccuracyJson(it.calcJson) }.orEmpty()
+                val mergedCalcs = StudySyncCodec.mergeCalcAccuracy(calcs, cloudCalcs)
+
+                val cloudAttempts = prevDoc?.let { StudySyncCodec.decodeExamAttemptsJson(it.attemptsJson) }.orEmpty()
+                val newFromCloud = StudySyncCodec.filterNewCloudExamAttempts(attempts, cloudAttempts)
+                val combinedAttempts = (attempts + newFromCloud)
+                    .sortedByDescending { it.completedAtEpochMs }
+                    .take(30)
+
+                val pages = StudySyncCodec.encodeFsrsCardsPaged(mergedCards)
+                val page0 = pages.first()
+                val calcJson = StudySyncCodec.encodeCalcAccuracyJson(mergedCalcs)
+                val attemptsJson = StudySyncCodec.encodeExamAttemptsJson(combinedAttempts)
+                val nextRevision = (prevDoc?.revision ?: 0L) + 1L
+
+                val primaryPayload = mapOf(
+                    "userId" to uid,
+                    "schemaVersion" to StudySyncCodec.SNAPSHOT_SCHEMA_VERSION,
+                    "cardsJson" to page0.cardsJson,
+                    "calcJson" to calcJson,
+                    "attemptsJson" to attemptsJson,
+                    "cardCount" to page0.cardCount.toLong(),
+                    "totalCardCount" to mergedCards.size.toLong(),
+                    "pageCount" to pages.size.toLong(),
+                    "revision" to nextRevision,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                tx.set(primaryRef, primaryPayload)
+
+                val neededOverflowIds = pages.drop(1).mapTo(HashSet()) { "fsrs_page_${it.pageIndex}" }
+                val staleIds = existingDocs
+                    .map { it.id }
+                    .filter { it != "fsrs_snapshot" && it !in neededOverflowIds }
+
+                TxResult(
+                    outcome = StudySyncPushOutcome(
+                        mergedCards = mergedCards,
+                        mergedCalcs = mergedCalcs,
+                        newAttempts = newFromCloud,
+                        totalCardCount = mergedCards.size,
+                        pageCount = pages.size
+                    ),
+                    overflowPages = pages.drop(1),
+                    staleDocIds = staleIds
+                )
+            }.await()
+
+            if (txResult.overflowPages.isNotEmpty() || txResult.staleDocIds.isNotEmpty()) {
+                val batch = db.batch()
+                txResult.overflowPages.forEach { page ->
+                    val pageRef = syncCol.document("fsrs_page_${page.pageIndex}")
+                    batch.set(
+                        pageRef,
+                        mapOf(
+                            "userId" to uid,
+                            "schemaVersion" to StudySyncCodec.SNAPSHOT_SCHEMA_VERSION,
+                            "cardsJson" to page.cardsJson,
+                            "calcJson" to "[]",
+                            "attemptsJson" to "[]",
+                            "cardCount" to page.cardCount.toLong(),
+                            "totalCardCount" to txResult.outcome.totalCardCount.toLong(),
+                            "pageCount" to txResult.outcome.pageCount.toLong(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                txResult.staleDocIds.forEach { staleId ->
+                    batch.delete(syncCol.document(staleId))
+                }
+                batch.commit().await()
+            }
+
+            Result.success(txResult.outcome)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -292,9 +422,6 @@ class CloudSyncRepository(
         }
     }
 
-    /**
-     * Fetches immutable chunks for the active approved version of a pack.
-     */
     suspend fun fetchPackChunks(packId: String, packVersion: Long = 1L): Result<Pair<List<QBankPackChunkDoc>, Int>> {
         if (auth.currentUser?.uid.isNullOrBlank()) {
             return Result.failure(IllegalStateException("Not authenticated"))
@@ -324,12 +451,6 @@ class CloudSyncRepository(
         }
     }
 
-    /**
-     * Two-phase Hybrid Versioned QBank Publication:
-     * Phase 1: Write immutable chunk docs under /qbankPacks/{packId}/versions/v{version}/chunks/{chunkId}.
-     * Phase 2: Atomically activate the version via Firestore Transaction with Optimistic Locking
-     *          on /qbankPacks/{packId} and /qbankPackStatuses/{packId}.
-     */
     suspend fun publishApprovedPackToCloud(
         metadata: QBankPackMetadata,
         chunks: List<QBankPackChunk>
@@ -347,7 +468,6 @@ class CloudSyncRepository(
             val versionKey = "v${metadata.packVersion}"
             val versionChunksCol = packRef.collection("versions").document(versionKey).collection("chunks")
 
-            // Phase 1: Publish immutable chunks in a batch BEFORE flipping active version
             val chunkBatch = db.batch()
             chunks.forEach { chunk ->
                 val chunkDocId = "c${chunk.chunkIndex.toString().padStart(3, '0')}"
@@ -369,7 +489,6 @@ class CloudSyncRepository(
             }
             chunkBatch.commit().await()
 
-            // Phase 2: Atomic Transaction with Optimistic Locking activating version & statusRevision
             db.runTransaction { tx ->
                 val existingPack = tx.get(packRef)
                 val existingStatus = tx.get(statusRef)
@@ -442,10 +561,6 @@ class CloudSyncRepository(
         }
     }
 
-    /**
-     * Admin-only Transaction update for quarantining/rejecting an already-published pack.
-     * Increments statusRevision deterministically and revokes learner access immediately.
-     */
     suspend fun updateCloudPackStatus(
         packId: String,
         newStatus: String,
@@ -572,8 +687,9 @@ class CloudSyncRepository(
         }
     }
 
-    private fun todayQuotaKey(): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    private fun todayQuotaKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }.format(Date())
 
     suspend fun fetchTodayAiQuotaCount(): Int? {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return null
@@ -587,10 +703,10 @@ class CloudSyncRepository(
     }
 
     /**
-     * Atomically reserves 1 daily AI query on Firestore /users/{uid}/quotas/{yyyy-MM-dd}.
-     * Enforced server-side by firestore.rules (5/day FREE, 50/day Pro).
+     * Atomically reserves 1 daily AI query on Firestore /users/{uid}/quotas/{yyyy-MM-dd UTC}.
+     * Enforced server-side by firestore.rules (serverUtcDayKey(), 5/day FREE, 50/day Pro).
      */
-    suspend fun consumeDailyAiQuota(isPro: Boolean): Result<Int> {
+    override suspend fun consumeDailyAiQuota(isPro: Boolean): Result<Int> {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: return Result.failure(IllegalStateException("Not authenticated"))
         val dayKey = todayQuotaKey()
@@ -627,7 +743,7 @@ class CloudSyncRepository(
         }
     }
 
-    suspend fun getSharedAiCache(cacheKey: String): AiCacheDoc? {
+    override suspend fun getSharedAiCache(cacheKey: String): AiCacheDoc? {
         if (auth.currentUser?.uid.isNullOrBlank()) return null
         val path = "aiCache/$cacheKey"
         return try {
@@ -643,18 +759,23 @@ class CloudSyncRepository(
         }
     }
 
-    suspend fun saveSharedAiCache(
+    override suspend fun saveSharedAiCache(
         cacheKey: String,
         questionId: String,
         intent: String,
         language: String,
+        contextHash: String,
         responseText: String,
         modelUsed: String
     ) {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
         val cleanQId = questionId.trim().take(64)
         val allowedIntents = setOf("mcq_explain_fast", "mcq_explain_deep", "mcq_distractors")
-        if (cleanQId == "GENERAL" || !cleanQId.matches(Regex("^[a-zA-Z0-9_\\-]{3,64}$")) || intent !in allowedIntents) {
+        if (cleanQId == "GENERAL" ||
+            !cleanQId.matches(Regex("^[a-zA-Z0-9_\\-]{3,64}$")) ||
+            intent !in allowedIntents ||
+            !contextHash.matches(Regex("^[0-9a-f]{24}$"))
+        ) {
             return
         }
         val path = "aiCache/$cacheKey"
@@ -663,6 +784,7 @@ class CloudSyncRepository(
                 "questionId" to cleanQId,
                 "intent" to intent,
                 "language" to if (language == "en") "en" else "ar",
+                "contextHash" to contextHash,
                 "responseText" to responseText.take(6000),
                 "modelUsed" to modelUsed.take(64),
                 "createdBy" to uid,
@@ -685,16 +807,9 @@ class CloudSyncRepository(
     ): Result<List<String>> {
         val uid = requireUserId()
         return try {
-            val safeCount = count.coerceIn(1, 20)
-            val generated = mutableListOf<String>()
-            val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+            val generated = VoucherCodeGenerator.generateUniqueCodes(count)
             val batch = db.batch()
-            repeat(safeCount) {
-                val seg1 = (1..4).map { chars.random() }.joinToString("")
-                val seg2 = (1..4).map { chars.random() }.joinToString("")
-                val seg3 = (1..4).map { chars.random() }.joinToString("")
-                val code = "PHARM-$seg1-$seg2-$seg3"
-                generated.add(code)
+            generated.forEach { code ->
                 val payload = mutableMapOf<String, Any>(
                     "planType" to planType,
                     "durationDays" to durationDays,

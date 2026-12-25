@@ -35,6 +35,7 @@ import com.example.domain.StudySyncCodec
 import com.example.domain.SyncConflictResolution
 import com.example.domain.UniversalSearchHit
 import com.example.domain.UserRole
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 data class DiagnosticsSnapshot(
@@ -82,20 +84,20 @@ class PharmaPathViewModel(
 
     private val dao = db.dao()
     private val qbankSync = QBankSyncCoordinator(dao, cloudSync, currentUserId)
-    private val chatAndAudit = HybridChatAndAuditCoordinator(aiTutor, prefsManager, viewModelScope)
+    private val chatAndAudit = HybridChatAndAuditCoordinator(aiTutor, prefsManager, currentUserId, viewModelScope)
 
     private val _isCloudAdmin = MutableStateFlow(FeatureFlags.isBootstrapAdminEmail(userEmail))
     val isAdminState: StateFlow<Boolean> = _isCloudAdmin.asStateFlow()
     val isAdmin: Boolean
         get() = _isCloudAdmin.value || FeatureFlags.isBootstrapAdminEmail(userEmail)
 
-    val prefs: StateFlow<UserPrefsState> = prefsManager.prefsFlow.stateIn(
+    val prefs: StateFlow<UserPrefsState> = prefsManager.prefsFlowForUser(currentUserId).stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPrefsState()
     )
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnlineFlow.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5_000), networkMonitor.isCurrentlyOnline()
     )
-    val questions: StateFlow<List<QuestionItem>> = dao.observeQuestions()
+    val questions: StateFlow<List<QuestionItem>> = dao.observeQuestions(currentUserId)
         .map { list -> list.map { it.toDomain() } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -103,17 +105,17 @@ class PharmaPathViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val packDrafts: StateFlow<List<QBankPackDraftEntity>> = dao.observeAllDrafts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val customDoors: StateFlow<List<CustomDoorEntity>> = dao.observeCustomDoors()
+    val customDoors: StateFlow<List<CustomDoorEntity>> = dao.observeCustomDoors(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val references: StateFlow<List<ReferenceEntryEntity>> = dao.observeReferences()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val fsrsCards: StateFlow<List<FsrsCardEntity>> = dao.observeFsrsCards()
+    val fsrsCards: StateFlow<List<FsrsCardEntity>> = dao.observeFsrsCards(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val examAttempts: StateFlow<List<ExamAttemptEntity>> = dao.observeExamAttempts()
+    val examAttempts: StateFlow<List<ExamAttemptEntity>> = dao.observeExamAttempts(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val calcAccuracies: StateFlow<List<CalcAccuracyEntity>> = dao.observeCalcAccuracy()
+    val calcAccuracies: StateFlow<List<CalcAccuracyEntity>> = dao.observeCalcAccuracy(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val expiryStock: StateFlow<List<ExpiryStockEntity>> = dao.observeExpiryStock()
+    val expiryStock: StateFlow<List<ExpiryStockEntity>> = dao.observeExpiryStock(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // Active FSRS cards intersected with currently APPROVED questions for clean KPIs
@@ -150,7 +152,12 @@ class PharmaPathViewModel(
 
     init {
         viewModelScope.launch {
-            PharmaDatabase.ensureSeeded(db, appContext)
+            withContext(Dispatchers.IO) {
+                PharmaDatabase.ensureSeeded(db, appContext)
+                if (prefsManager.claimLegacyDataIfFirstUser(currentUserId)) {
+                    dao.claimLegacyPersonalDataForUser(currentUserId)
+                }
+            }
             _isCloudAdmin.value = cloudSync.checkIsCloudAdmin() || FeatureFlags.isBootstrapAdminEmail(userEmail)
             pullCloudOnStart()
             qbankSync.syncCloudQBankPacks(silent = true, isOnline = isOnline.value, postStatus = ::postStatus)
@@ -175,9 +182,9 @@ class PharmaPathViewModel(
 
     fun toggleLanguage() = viewModelScope.launch { prefsManager.setArabic(!prefs.value.isArabic) }
     fun toggleDarkTheme() = viewModelScope.launch { prefsManager.setDarkTheme(!prefs.value.darkTheme) }
-    fun setRole(role: UserRole) = viewModelScope.launch { prefsManager.setRole(role) }
-    fun setSelectedTrack(trackCode: String) = viewModelScope.launch { prefsManager.setSelectedTrack(trackCode) }
-    fun setTargetExamDate(epochMs: Long) = viewModelScope.launch { prefsManager.setTargetExamDate(epochMs) }
+    fun setRole(role: UserRole) = viewModelScope.launch { prefsManager.setRole(currentUserId, role) }
+    fun setSelectedTrack(trackCode: String) = viewModelScope.launch { prefsManager.setSelectedTrack(currentUserId, trackCode) }
+    fun setTargetExamDate(epochMs: Long) = viewModelScope.launch { prefsManager.setTargetExamDate(currentUserId, epochMs) }
 
     fun recordPracticeAnswer(questionId: String, isCorrect: Boolean) = viewModelScope.launch {
         val rating = if (isCorrect) Fsrs6Engine.Rating.GOOD else Fsrs6Engine.Rating.AGAIN
@@ -190,13 +197,14 @@ class PharmaPathViewModel(
 
     private suspend fun upsertFsrsRating(questionId: String, rating: Fsrs6Engine.Rating, passed: Boolean) {
         val now = System.currentTimeMillis()
-        val existing = dao.getFsrsCard(questionId)
+        val existing = dao.getFsrsCard(currentUserId, questionId)
         val baseState = existing?.let {
             Fsrs6Engine.CardState(it.stability, it.difficulty, it.reps, it.lapses, it.state, it.lastReviewEpochMs, it.dueEpochMs)
         } ?: Fsrs6Engine.CardState()
         val scheduled = Fsrs6Engine.schedule(baseState, rating, now, prefs.value.targetExamDateEpoch.takeIf { it > now })
         dao.upsertFsrsCard(
             FsrsCardEntity(
+                ownerUid = currentUserId,
                 questionId = questionId,
                 stability = scheduled.nextState.stability,
                 difficulty = scheduled.nextState.difficulty,
@@ -209,14 +217,29 @@ class PharmaPathViewModel(
                 isBookmarked = existing?.isBookmarked ?: false,
                 lastCorrect = passed,
                 totalAttempts = (existing?.totalAttempts ?: 0) + 1,
-                correctAttempts = (existing?.correctAttempts ?: 0) + if (passed) 1 else 0
+                correctAttempts = (existing?.correctAttempts ?: 0) + if (passed) 1 else 0,
+                syncedAttempts = existing?.syncedAttempts ?: 0,
+                syncedCorrect = existing?.syncedCorrect ?: 0,
+                bookmarkUpdatedAtEpochMs = existing?.bookmarkUpdatedAtEpochMs ?: 0L
             )
         )
     }
 
     fun toggleBookmark(questionId: String) = viewModelScope.launch {
-        val existing = dao.getFsrsCard(questionId)
-        dao.upsertFsrsCard(existing?.copy(isBookmarked = !existing.isBookmarked) ?: FsrsCardEntity(questionId = questionId, isBookmarked = true))
+        val now = System.currentTimeMillis()
+        val existing = dao.getFsrsCard(currentUserId, questionId)
+        dao.upsertFsrsCard(
+            existing?.copy(
+                ownerUid = currentUserId,
+                isBookmarked = !existing.isBookmarked,
+                bookmarkUpdatedAtEpochMs = now
+            ) ?: FsrsCardEntity(
+                ownerUid = currentUserId,
+                questionId = questionId,
+                isBookmarked = true,
+                bookmarkUpdatedAtEpochMs = now
+            )
+        )
     }
 
     fun saveExamAttempt(
@@ -227,22 +250,49 @@ class PharmaPathViewModel(
         answersByQuestionId: Map<String, Boolean>,
         summaryNote: String
     ) = viewModelScope.launch {
-        dao.insertExamAttempt(ExamAttemptEntity(trackCode = trackCode, score = score, total = total, durationSeconds = durationSeconds, summaryNote = summaryNote))
+        dao.insertExamAttempt(
+            ExamAttemptEntity(
+                ownerUid = currentUserId,
+                trackCode = trackCode,
+                score = score,
+                total = total,
+                durationSeconds = durationSeconds,
+                summaryNote = summaryNote
+            )
+        )
         answersByQuestionId.forEach { (qId, ok) -> upsertFsrsRating(qId, if (ok) Fsrs6Engine.Rating.GOOD else Fsrs6Engine.Rating.AGAIN, ok) }
         if (isOnline.value) syncNow(silent = true)
     }
 
     fun recordCalcAttempt(topicId: String, isCorrect: Boolean) = viewModelScope.launch {
-        val cur = dao.getCalcAccuracy(topicId)
-        dao.upsertCalcAccuracy(CalcAccuracyEntity(topicId, (cur?.attempts ?: 0) + 1, (cur?.correctCount ?: 0) + if (isCorrect) 1 else 0))
+        val cur = dao.getCalcAccuracy(currentUserId, topicId)
+        dao.upsertCalcAccuracy(
+            CalcAccuracyEntity(
+                ownerUid = currentUserId,
+                topicId = topicId,
+                attempts = (cur?.attempts ?: 0) + 1,
+                correctCount = (cur?.correctCount ?: 0) + if (isCorrect) 1 else 0,
+                syncedAttempts = cur?.syncedAttempts ?: 0,
+                syncedCorrect = cur?.syncedCorrect ?: 0
+            )
+        )
     }
 
     fun addExpiryBatch(drugName: String, batchNumber: String, quantity: Int, expiryEpochMs: Long, notes: String) = viewModelScope.launch {
-        dao.insertExpiryStock(ExpiryStockEntity(drugName = drugName.trim(), batchNumber = batchNumber.trim().ifBlank { "BATCH-01" }, quantity = quantity.coerceAtLeast(1), expiryEpochMs = expiryEpochMs, notes = notes.trim()))
+        dao.insertExpiryStock(
+            ExpiryStockEntity(
+                ownerUid = currentUserId,
+                drugName = drugName.trim(),
+                batchNumber = batchNumber.trim().ifBlank { "BATCH-01" },
+                quantity = quantity.coerceAtLeast(1),
+                expiryEpochMs = expiryEpochMs,
+                notes = notes.trim()
+            )
+        )
         postStatus("تمت إضافة التشغيلة إلى سجل الصلاحية (FEFO)", "Batch added to offline FEFO Expiry Tracker")
     }
 
-    fun deleteExpiryBatch(id: Long) = viewModelScope.launch { dao.deleteExpiryStock(id) }
+    fun deleteExpiryBatch(id: Long) = viewModelScope.launch { dao.deleteExpiryStock(currentUserId, id) }
 
     // --- Hybrid Chat, Universal Search & Scientific Audit ---
     fun openAiTutorForQuestion(question: QuestionItem) = chatAndAudit.openForQuestion(question, prefs.value.isArabic)
@@ -257,6 +307,7 @@ class PharmaPathViewModel(
             preferOffline = preferOffline,
             currentPrefs = prefs.value,
             isOnline = isOnline.value,
+            isAdmin = isAdmin,
             allQuestions = questions.value,
             references = references.value,
             customDoors = customDoors.value
@@ -268,19 +319,28 @@ class PharmaPathViewModel(
     }
 
     fun refreshAuditAndDiagnostics() = viewModelScope.launch {
-        val qs = dao.observeQuestions().first().map { it.toDomain() }
-        val packs = dao.observeAllPacks().first()
-        val drafts = dao.observeAllDrafts().first()
-        val refs = dao.observeReferences().first()
-        val doors = dao.observeCustomDoors().first()
+        val (qs, packs, drafts, refs, doors, fsrsCount, aiCacheCount, outboxCount) = withContext(Dispatchers.IO) {
+            val loadedQs = dao.observeQuestions(currentUserId).first().map { it.toDomain() }
+            val loadedPacks = dao.observeAllPacks().first()
+            val loadedDrafts = dao.observeAllDrafts().first()
+            val loadedRefs = dao.observeReferences().first()
+            val loadedDoors = dao.observeCustomDoors(currentUserId).first()
+            val loadedFsrsCount = dao.observeFsrsCards(currentUserId).first().size
+            val loadedAiCacheCount = dao.getAiCacheCount(currentUserId)
+            val loadedOutboxCount = dao.getUnsyncedOutboxCount(currentUserId)
+            DiagnosticsLoadBundle(
+                loadedQs, loadedPacks, loadedDrafts, loadedRefs,
+                loadedDoors, loadedFsrsCount, loadedAiCacheCount, loadedOutboxCount
+            )
+        }
         chatAndAudit.refreshScientificAudit(qs, packs, drafts, refs)
         _diagnostics.value = DiagnosticsSnapshot(
             questionCount = qs.size,
             approvedPackCount = packs.count { it.status == ContentReviewStatus.APPROVED },
             pendingDraftCount = drafts.count { it.status == ContentReviewStatus.PENDING_HUMAN_REVIEW || it.status == ContentReviewStatus.DRAFT },
-            fsrsCardCount = dao.observeFsrsCards().first().size,
-            aiCacheCount = dao.getAiCacheCount(),
-            pendingOutboxCount = dao.getUnsyncedOutboxCount(),
+            fsrsCardCount = fsrsCount,
+            aiCacheCount = aiCacheCount,
+            pendingOutboxCount = outboxCount,
             referenceCount = refs.size,
             customDoorCount = doors.size,
             isOnline = isOnline.value,
@@ -322,14 +382,23 @@ class PharmaPathViewModel(
             return@launch
         }
         val mutationId = UUID.randomUUID().toString().replace("-", "").take(20)
-        val localId = dao.insertOutboxItem(SyncOutboxEntity(reportType = reportType, questionId = questionId, details = clean, synced = false, clientMutationId = mutationId))
+        val localId = dao.insertOutboxItem(
+            SyncOutboxEntity(
+                ownerUid = currentUserId,
+                reportType = reportType,
+                questionId = questionId,
+                details = clean,
+                synced = false,
+                clientMutationId = mutationId
+            )
+        )
         if (isOnline.value) {
             val res = cloudSync.submitErrorReport(questionId, reportType, clean, mutationId)
             if (res.isSuccess) {
-                dao.markOutboxSynced(localId)
+                dao.markOutboxSynced(currentUserId, localId)
                 postStatus("تم إرسال البلاغ بنجاح للمراجعة العلمية.", "Report submitted for scientific review.")
             } else {
-                dao.recordOutboxFailure(localId, res.exceptionOrNull()?.localizedMessage.orEmpty().take(200))
+                dao.recordOutboxFailure(currentUserId, localId, res.exceptionOrNull()?.localizedMessage.orEmpty().take(200))
                 postStatus("تم حفظ البلاغ محلياً وسيتم إرساله تلقائياً عند توفر الاتصال.", "Report saved offline and queued for sync.")
             }
         } else {
@@ -340,23 +409,23 @@ class PharmaPathViewModel(
 
     private suspend fun flushOutboxIfOnline() {
         if (!isOnline.value) return
-        for (item in dao.getUnsyncedOutbox()) {
+        for (item in dao.getUnsyncedOutbox(currentUserId)) {
             val mutId = item.clientMutationId.ifBlank { "legacy_${item.id}" }
             val res = cloudSync.submitErrorReport(item.questionId, item.reportType, item.details, mutId)
-            if (res.isSuccess) dao.markOutboxSynced(item.id)
-            else dao.recordOutboxFailure(item.id, res.exceptionOrNull()?.localizedMessage.orEmpty().take(200))
+            if (res.isSuccess) dao.markOutboxSynced(currentUserId, item.id)
+            else dao.recordOutboxFailure(currentUserId, item.id, res.exceptionOrNull()?.localizedMessage.orEmpty().take(200))
         }
     }
 
     private suspend fun pullCloudOnStart() {
         if (!isOnline.value) return
         cloudSync.fetchTodayAiQuotaCount()?.let { serverQuota ->
-            prefsManager.syncDailyAiCountFromServer(serverQuota)
+            prefsManager.syncDailyAiCountFromServer(currentUserId, serverQuota)
         }
         val doc = cloudSync.pullUserProgress().getOrNull()
         if (doc != null) {
-            if (doc.proPlan != "FREE") prefsManager.setProEntitlement(doc.proPlan, doc.proExpiresAtEpoch)
-            val localCards = dao.observeFsrsCards().first()
+            if (doc.proPlan != "FREE") prefsManager.setProEntitlement(currentUserId, doc.proPlan, doc.proExpiresAtEpoch)
+            val localCards = dao.observeFsrsCards(currentUserId).first()
             val res = QBankPackEngine.resolveProgressConflict(
                 localUpdatedEpochMs = localCards.maxOfOrNull { it.lastReviewEpochMs } ?: prefs.value.lastSyncEpochMs,
                 cloudUpdatedEpochMs = doc.updatedAt?.toDate()?.time ?: 0L,
@@ -364,25 +433,31 @@ class PharmaPathViewModel(
                 cloudAnsweredCount = doc.answeredCount
             )
             if (res == SyncConflictResolution.APPLY_CLOUD) {
-                if (doc.selectedTrack.isNotBlank()) prefsManager.setSelectedTrack(doc.selectedTrack)
-                if (doc.targetExamDateEpoch > 0L) prefsManager.setTargetExamDate(doc.targetExamDateEpoch)
-                if (doc.streakDays > prefs.value.streakDays) prefsManager.setStreakDays(doc.streakDays.toInt())
+                if (doc.selectedTrack.isNotBlank()) prefsManager.setSelectedTrack(currentUserId, doc.selectedTrack)
+                if (doc.targetExamDateEpoch > 0L) prefsManager.setTargetExamDate(currentUserId, doc.targetExamDateEpoch)
+                if (doc.streakDays > prefs.value.streakDays) prefsManager.setStreakDays(currentUserId, doc.streakDays.toInt())
             }
         }
-        cloudSync.pullStudySyncSnapshot().getOrNull()?.let { snap ->
-            val cloudCards = StudySyncCodec.decodeFsrsCardsJson(snap.cardsJson)
-            if (cloudCards.isNotEmpty()) {
-                val merged = StudySyncCodec.mergeFsrsCards(dao.observeFsrsCards().first(), cloudCards)
+        cloudSync.pullStudySyncPages().getOrNull()?.let { snapBundle ->
+            if (snapBundle.cloudCards.isNotEmpty()) {
+                val merged = StudySyncCodec.mergeFsrsCards(
+                    local = dao.observeFsrsCards(currentUserId).first(),
+                    cloud = snapBundle.cloudCards
+                ).map { it.copy(ownerUid = currentUserId) }
                 merged.chunked(400).forEach { batch -> dao.upsertFsrsCards(batch) }
             }
-            val cloudCalcs = StudySyncCodec.decodeCalcAccuracyJson(snap.calcJson)
-            if (cloudCalcs.isNotEmpty()) {
-                val mergedCalcs = StudySyncCodec.mergeCalcAccuracy(dao.observeCalcAccuracy().first(), cloudCalcs)
+            if (snapBundle.cloudCalcs.isNotEmpty()) {
+                val mergedCalcs = StudySyncCodec.mergeCalcAccuracy(
+                    local = dao.observeCalcAccuracy(currentUserId).first(),
+                    cloud = snapBundle.cloudCalcs
+                ).map { it.copy(ownerUid = currentUserId) }
                 dao.upsertCalcAccuracies(mergedCalcs)
             }
-            val cloudAttempts = StudySyncCodec.decodeExamAttemptsJson(snap.attemptsJson)
-            if (cloudAttempts.isNotEmpty()) {
-                val newAttempts = StudySyncCodec.filterNewCloudExamAttempts(dao.observeExamAttempts().first(), cloudAttempts)
+            if (snapBundle.cloudAttempts.isNotEmpty()) {
+                val newAttempts = StudySyncCodec.filterNewCloudExamAttempts(
+                    local = dao.observeExamAttempts(currentUserId).first(),
+                    cloud = snapBundle.cloudAttempts
+                ).map { it.copy(ownerUid = currentUserId) }
                 if (newAttempts.isNotEmpty()) dao.insertExamAttempts(newAttempts)
             }
         }
@@ -419,12 +494,33 @@ class PharmaPathViewModel(
                 bookmarkedIds = cards.filter { it.isBookmarked }.map { it.questionId }
             )
             val snapshotRes = cloudSync.pushStudySyncSnapshot(
-                cards = dao.observeFsrsCards().first(),
-                calcs = dao.observeCalcAccuracy().first(),
-                attempts = dao.observeExamAttempts().first()
+                cards = dao.observeFsrsCards(currentUserId).first(),
+                calcs = dao.observeCalcAccuracy(currentUserId).first(),
+                attempts = dao.observeExamAttempts(currentUserId).first()
             )
+            snapshotRes.onSuccess { syncedOutcome ->
+                val mergedCards = syncedOutcome.mergedCards.map {
+                    it.copy(
+                        ownerUid = currentUserId,
+                        syncedAttempts = it.totalAttempts,
+                        syncedCorrect = it.correctAttempts
+                    )
+                }
+                mergedCards.chunked(400).forEach { batch -> dao.upsertFsrsCards(batch) }
+                val mergedCalcs = syncedOutcome.mergedCalcs.map {
+                    it.copy(
+                        ownerUid = currentUserId,
+                        syncedAttempts = it.attempts,
+                        syncedCorrect = it.correctCount
+                    )
+                }
+                if (mergedCalcs.isNotEmpty()) dao.upsertCalcAccuracies(mergedCalcs)
+                if (syncedOutcome.newAttempts.isNotEmpty()) {
+                    dao.insertExamAttempts(syncedOutcome.newAttempts.map { it.copy(ownerUid = currentUserId) })
+                }
+            }
             if (pushRes.isSuccess && snapshotRes.isSuccess) {
-                prefsManager.setLastSync(System.currentTimeMillis())
+                prefsManager.setLastSync(currentUserId, System.currentTimeMillis())
                 if (!silent) postStatus("تمت مزامنة السجل الكامل و FSRS-6 سحابياً بنجاح!", "Full FSRS-6 & study snapshot synced!")
             } else if (!silent) {
                 val err = pushRes.exceptionOrNull() ?: snapshotRes.exceptionOrNull()
@@ -442,7 +538,7 @@ class PharmaPathViewModel(
             return@launch
         }
         cloudSync.redeemVoucherAtomic(code).onSuccess { (plan, exp) ->
-            prefsManager.setProEntitlement(plan, exp)
+            prefsManager.setProEntitlement(currentUserId, plan, exp)
             postStatus("تم تفعيل اشتراك Pro بنجاح ($plan)!", "Pro activated ($plan)!")
         }.onFailure { postStatus("تعذر تفعيل الكود: ${it.localizedMessage}", "Redemption failed: ${it.localizedMessage}") }
     }
@@ -523,3 +619,14 @@ class PharmaPathViewModel(
         }
     }
 }
+
+private data class DiagnosticsLoadBundle(
+    val qs: List<QuestionItem>,
+    val packs: List<QBankPackEntity>,
+    val drafts: List<QBankPackDraftEntity>,
+    val refs: List<ReferenceEntryEntity>,
+    val doors: List<CustomDoorEntity>,
+    val fsrsCount: Int,
+    val aiCacheCount: Int,
+    val outboxCount: Int
+)

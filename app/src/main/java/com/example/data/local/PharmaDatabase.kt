@@ -11,6 +11,8 @@ import com.example.domain.ContentReviewStatus
 import com.example.domain.QBankPackEngine
 import com.example.domain.SeedQBank
 import com.example.domain.SupplementarySeedQBank
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Database(
     entities = [
@@ -26,7 +28,7 @@ import com.example.domain.SupplementarySeedQBank
         LocalAiCacheEntity::class,
         SyncOutboxEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class PharmaDatabase : RoomDatabase() {
@@ -76,11 +78,6 @@ abstract class PharmaDatabase : RoomDatabase() {
             }
         }
 
-        /**
-         * Non-destructive migration v2 -> v3 preserving ALL questions, FSRS-6 progress, exam attempts,
-         * calculations stats, FEFO stock, AI cache, and outbox rows while adding drafts, custom doors,
-         * medical references, and 2..N bilingual question fields.
-         */
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE questions ADD COLUMN optionsJson TEXT NOT NULL DEFAULT ''")
@@ -152,10 +149,6 @@ abstract class PharmaDatabase : RoomDatabase() {
             }
         }
 
-        /**
-         * Non-destructive migration v3 -> v4 adding explicit provenanceTier and normalizing
-         * provenance metadata for bundled imported archives vs curated seeds.
-         */
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE questions ADD COLUMN provenanceTier TEXT NOT NULL DEFAULT 'CURATED_CLINICAL_SEED'")
@@ -165,13 +158,143 @@ abstract class PharmaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration v4 -> v5 adding per-UID isolation (ownerUid + composite keys)
+         * and sync baseline / bookmark timestamp tracking WITHOUT wiping any existing user data.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE questions ADD COLUMN ownerUid TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE exam_attempts ADD COLUMN ownerUid TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE expiry_stock ADD COLUMN ownerUid TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE sync_outbox ADD COLUMN ownerUid TEXT NOT NULL DEFAULT ''")
+
+                // 1. Recreate fsrs_cards with composite primary key (ownerUid, questionId) + sync metadata
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS fsrs_cards_v5 (
+                        ownerUid TEXT NOT NULL DEFAULT '',
+                        questionId TEXT NOT NULL,
+                        stability REAL NOT NULL,
+                        difficulty REAL NOT NULL,
+                        reps INTEGER NOT NULL,
+                        lapses INTEGER NOT NULL,
+                        state INTEGER NOT NULL,
+                        lastReviewEpochMs INTEGER NOT NULL,
+                        dueEpochMs INTEGER NOT NULL,
+                        isMistake INTEGER NOT NULL,
+                        isBookmarked INTEGER NOT NULL,
+                        lastCorrect INTEGER NOT NULL,
+                        totalAttempts INTEGER NOT NULL,
+                        correctAttempts INTEGER NOT NULL,
+                        syncedAttempts INTEGER NOT NULL DEFAULT 0,
+                        syncedCorrect INTEGER NOT NULL DEFAULT 0,
+                        bookmarkUpdatedAtEpochMs INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(ownerUid, questionId)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO fsrs_cards_v5 (
+                        ownerUid, questionId, stability, difficulty, reps, lapses, state,
+                        lastReviewEpochMs, dueEpochMs, isMistake, isBookmarked, lastCorrect,
+                        totalAttempts, correctAttempts, syncedAttempts, syncedCorrect, bookmarkUpdatedAtEpochMs
+                    )
+                    SELECT '', questionId, stability, difficulty, reps, lapses, state,
+                           lastReviewEpochMs, dueEpochMs, isMistake, isBookmarked, lastCorrect,
+                           totalAttempts, correctAttempts, 0, 0, lastReviewEpochMs
+                    FROM fsrs_cards
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE fsrs_cards")
+                db.execSQL("ALTER TABLE fsrs_cards_v5 RENAME TO fsrs_cards")
+
+                // 2. Recreate calc_accuracy with composite primary key (ownerUid, topicId) + sync baseline
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS calc_accuracy_v5 (
+                        ownerUid TEXT NOT NULL DEFAULT '',
+                        topicId TEXT NOT NULL,
+                        attempts INTEGER NOT NULL,
+                        correctCount INTEGER NOT NULL,
+                        syncedAttempts INTEGER NOT NULL DEFAULT 0,
+                        syncedCorrect INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(ownerUid, topicId)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO calc_accuracy_v5 (ownerUid, topicId, attempts, correctCount, syncedAttempts, syncedCorrect)
+                    SELECT '', topicId, attempts, correctCount, 0, 0 FROM calc_accuracy
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE calc_accuracy")
+                db.execSQL("ALTER TABLE calc_accuracy_v5 RENAME TO calc_accuracy")
+
+                // 3. Recreate custom_doors with composite primary key (ownerUid, doorId)
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS custom_doors_v5 (
+                        ownerUid TEXT NOT NULL DEFAULT '',
+                        doorId TEXT NOT NULL,
+                        titleAr TEXT NOT NULL,
+                        titleEn TEXT NOT NULL,
+                        descriptionAr TEXT NOT NULL,
+                        descriptionEn TEXT NOT NULL,
+                        subjectId TEXT NOT NULL,
+                        iconKey TEXT NOT NULL,
+                        createdAtEpochMs INTEGER NOT NULL,
+                        PRIMARY KEY(ownerUid, doorId)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO custom_doors_v5 (ownerUid, doorId, titleAr, titleEn, descriptionAr, descriptionEn, subjectId, iconKey, createdAtEpochMs)
+                    SELECT '', doorId, titleAr, titleEn, descriptionAr, descriptionEn, subjectId, iconKey, createdAtEpochMs
+                    FROM custom_doors
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE custom_doors")
+                db.execSQL("ALTER TABLE custom_doors_v5 RENAME TO custom_doors")
+
+                // 4. Recreate local_ai_cache with composite primary key (ownerUid, cacheKey)
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS local_ai_cache_v5 (
+                        ownerUid TEXT NOT NULL DEFAULT '',
+                        cacheKey TEXT NOT NULL,
+                        questionId TEXT NOT NULL,
+                        intent TEXT NOT NULL,
+                        language TEXT NOT NULL,
+                        responseText TEXT NOT NULL,
+                        modelUsed TEXT NOT NULL,
+                        createdAtEpochMs INTEGER NOT NULL,
+                        PRIMARY KEY(ownerUid, cacheKey)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO local_ai_cache_v5 (ownerUid, cacheKey, questionId, intent, language, responseText, modelUsed, createdAtEpochMs)
+                    SELECT '', cacheKey, questionId, intent, language, responseText, modelUsed, createdAtEpochMs
+                    FROM local_ai_cache
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE local_ai_cache")
+                db.execSQL("ALTER TABLE local_ai_cache_v5 RENAME TO local_ai_cache")
+            }
+        }
+
         fun getInstance(context: Context): PharmaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     PharmaDatabase::class.java,
                     "pharmapath_offline_v1.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -181,7 +304,7 @@ abstract class PharmaDatabase : RoomDatabase() {
             ensureSeeded(db, null)
         }
 
-        suspend fun ensureSeeded(db: PharmaDatabase, context: Context?) {
+        suspend fun ensureSeeded(db: PharmaDatabase, context: Context?) = withContext(Dispatchers.IO) {
             val dao = db.dao()
             val now = System.currentTimeMillis()
 

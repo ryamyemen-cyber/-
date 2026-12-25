@@ -113,7 +113,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val appContext = LocalContext.current.applicationContext
             val prefsManager = remember(appContext) { PreferencesManager(appContext) }
-            val prefs by prefsManager.prefsFlow.collectAsStateWithLifecycle(initialValue = UserPrefsState())
+            val prefs by prefsManager.globalUiPrefsFlow.collectAsStateWithLifecycle(initialValue = UserPrefsState())
             val authUser by remember { Firebase.auth.authStateFlow() }
                 .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
             val scope = rememberCoroutineScope()
