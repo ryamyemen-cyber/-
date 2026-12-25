@@ -272,14 +272,14 @@ class AiTutorRepository internal constructor(
 
         if (isSingleTurnForCache && isCanonicalQuestionCacheable) {
             val cloudHit = cloudGateway.getSharedAiCache(cacheKey)
-            val isValidHit = cloudHit != null &&
+            if (cloudHit != null &&
                 cloudHit.responseText.isNotBlank() &&
                 cloudHit.questionId == questionId &&
                 cloudHit.intent == categoricalIntent &&
                 cloudHit.language == language &&
                 cloudHit.contextHash == contextHash &&
                 !PatientDataRedactor.inspect(cloudHit.responseText).hasPhi
-            if (isValidHit && cloudHit != null) {
+            ) {
                 dao.insertCachedAiResponse(
                     LocalAiCacheEntity(
                         ownerUid = ownerUid,
