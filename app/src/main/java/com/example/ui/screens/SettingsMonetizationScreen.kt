@@ -180,7 +180,7 @@ fun SettingsMonetizationScreen(
                 }
             }
 
-            // Protected Admin Panel Button (only shown to founder ADMIN_EMAIL)
+            // Protected Admin Panel Button (only shown to verified cloud admins / claims)
             if (isAdmin) {
                 item {
                     Card(

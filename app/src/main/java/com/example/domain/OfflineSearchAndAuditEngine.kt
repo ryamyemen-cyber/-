@@ -44,6 +44,10 @@ data class ScientificAuditReport(
     val totalQuarantinedPacks: Int,
     val updatedAnswerAlertsCount: Int,
     val typoAlertsCount: Int,
+    val humanVerifiedCount: Int = 0,
+    val curatedSeedCount: Int = 0,
+    val legacyImportCount: Int = 0,
+    val userAuthoredCount: Int = 0,
     val categoryCoverage: List<CategoryCoverageAudit>,
     val gapsAndMissingReferences: List<ReferenceEntryEntity>,
     val findingsAr: List<String>,
@@ -324,9 +328,16 @@ object ScientificAuditAgent {
         val quarantinedPacks = packs.count { it.status == ContentReviewStatus.QUARANTINED }
         val updatedCount = questions.count { it.updatedScientificBadge.isNotBlank() }
         val typoAlerts = questions.count { it.typoAlert.isNotBlank() }
+        val humanVerifiedCount = questions.count { it.provenanceTier == ContentProvenanceTier.HUMAN_VERIFIED }
+        val curatedSeedCount = questions.count { it.provenanceTier == ContentProvenanceTier.CURATED_CLINICAL_SEED }
+        val legacyImportCount = questions.count { it.provenanceTier == ContentProvenanceTier.LEGACY_UNAUDITED_IMPORT }
+        val userAuthoredCount = questions.count { it.provenanceTier == ContentProvenanceTier.USER_AUTHORED }
 
         val findings = buildList {
-            add("تم تدقيق ${questions.size} سؤالاً معتمداً عبر ${AcademicSubject.entries.size} باباً أكاديمياً.")
+            add("تم فحص ${questions.size} سؤالاً معتمداً عبر ${AcademicSubject.entries.size} باباً أكاديمياً (مدقق بشرياً: $humanVerifiedCount · نواة منتقاة: $curatedSeedCount · أرشيف مستورد قيد المراجعة السريرية: $legacyImportCount · شخصي: $userAuthoredCount).")
+            if (legacyImportCount > 0) {
+                add("تنبيه الشفافية العلمية: $legacyImportCount سؤالاً من الأرشيف المستورد اجتازت الفحص الهيكلي وتخضع للمراجعة السريرية المستمرة (يُفضّل اعتماد المراجع المعتمدة أو بلاغ التصحيح عند أي لبس).")
+            }
             if (thinSubjects.isNotEmpty()) {
                 add("أبواب بحاجة لدعم مراجع إضافية (< $MIN_RECOMMENDED_PER_DOOR سؤالاً): ${thinSubjects.joinToString("، ") { "${it.subject.shortAr} (${it.approvedCount})" }}.")
             } else {
@@ -344,6 +355,10 @@ object ScientificAuditAgent {
             totalQuarantinedPacks = quarantinedPacks,
             updatedAnswerAlertsCount = updatedCount,
             typoAlertsCount = typoAlerts,
+            humanVerifiedCount = humanVerifiedCount,
+            curatedSeedCount = curatedSeedCount,
+            legacyImportCount = legacyImportCount,
+            userAuthoredCount = userAuthoredCount,
             categoryCoverage = coverage,
             gapsAndMissingReferences = dynamicGaps,
             findingsAr = findings

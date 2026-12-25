@@ -290,6 +290,19 @@ internal fun AdminScientificAuditTab(
         }
     }
 
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("admin_provenance_breakdown_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(bi(isArabic, "مصادر ومستويات موثوقية الأسئلة:", "Question Provenance Breakdown:"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Text("✓ ${bi(isArabic, "مدقق بشرياً (Human Verified):", "Peer Reviewed:")} ${auditReport.humanVerifiedCount}", style = MaterialTheme.typography.bodySmall, color = EmeraldGreen)
+            Text("★ ${bi(isArabic, "نواة سريرية منتقاة (Curated Seed):", "Curated Clinical Core:")} ${auditReport.curatedSeedCount}", style = MaterialTheme.typography.bodySmall)
+            Text("⚠ ${bi(isArabic, "أرشيف مستورد قيد التدقيق (Legacy Archive):", "Legacy Archive (Pending Peer Review):")} ${auditReport.legacyImportCount}", style = MaterialTheme.typography.bodySmall, color = WarningAmber)
+            Text("✎ ${bi(isArabic, "إضافات شخصية (User Authored):", "Personal Authored:")} ${auditReport.userAuthoredCount}", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
     Text(bi(isArabic, "تغطية الأبواب الأكاديمية:", "Subject Coverage Audit:"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
     auditReport.categoryCoverage.forEach { cov ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

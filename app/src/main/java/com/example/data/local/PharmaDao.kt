@@ -120,12 +120,18 @@ interface PharmaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFsrsCard(card: FsrsCardEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFsrsCards(cards: List<FsrsCardEntity>)
+
     // Exam Attempts
     @Query("SELECT * FROM exam_attempts ORDER BY completedAtEpochMs DESC LIMIT 30")
     fun observeExamAttempts(): Flow<List<ExamAttemptEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertExamAttempt(attempt: ExamAttemptEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExamAttempts(attempts: List<ExamAttemptEntity>)
 
     // Calculations Accuracy
     @Query("SELECT * FROM calc_accuracy")
@@ -136,6 +142,9 @@ interface PharmaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCalcAccuracy(entry: CalcAccuracyEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCalcAccuracies(entries: List<CalcAccuracyEntity>)
 
     // FEFO Pharmacy Expiry & Stock Tracker
     @Query("SELECT * FROM expiry_stock ORDER BY expiryEpochMs ASC")

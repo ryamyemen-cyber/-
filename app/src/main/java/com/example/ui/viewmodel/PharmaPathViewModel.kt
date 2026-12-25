@@ -31,6 +31,7 @@ import com.example.domain.Fsrs6Engine
 import com.example.domain.QBankPackEngine
 import com.example.domain.QuestionItem
 import com.example.domain.ScientificAuditReport
+import com.example.domain.StudySyncCodec
 import com.example.domain.SyncConflictResolution
 import com.example.domain.UniversalSearchHit
 import com.example.domain.UserRole
@@ -83,10 +84,10 @@ class PharmaPathViewModel(
     private val qbankSync = QBankSyncCoordinator(dao, cloudSync, currentUserId)
     private val chatAndAudit = HybridChatAndAuditCoordinator(aiTutor, prefsManager, viewModelScope)
 
-    private val _isCloudAdmin = MutableStateFlow(userEmail.equals(FeatureFlags.ADMIN_EMAIL, ignoreCase = true))
+    private val _isCloudAdmin = MutableStateFlow(FeatureFlags.isBootstrapAdminEmail(userEmail))
     val isAdminState: StateFlow<Boolean> = _isCloudAdmin.asStateFlow()
     val isAdmin: Boolean
-        get() = _isCloudAdmin.value || userEmail.equals(FeatureFlags.ADMIN_EMAIL, ignoreCase = true)
+        get() = _isCloudAdmin.value || FeatureFlags.isBootstrapAdminEmail(userEmail)
 
     val prefs: StateFlow<UserPrefsState> = prefsManager.prefsFlow.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPrefsState()
@@ -150,7 +151,7 @@ class PharmaPathViewModel(
     init {
         viewModelScope.launch {
             PharmaDatabase.ensureSeeded(db, appContext)
-            _isCloudAdmin.value = cloudSync.checkIsCloudAdmin() || userEmail.equals(FeatureFlags.ADMIN_EMAIL, ignoreCase = true)
+            _isCloudAdmin.value = cloudSync.checkIsCloudAdmin() || FeatureFlags.isBootstrapAdminEmail(userEmail)
             pullCloudOnStart()
             qbankSync.syncCloudQBankPacks(silent = true, isOnline = isOnline.value, postStatus = ::postStatus)
             flushOutboxIfOnline()
@@ -349,19 +350,41 @@ class PharmaPathViewModel(
 
     private suspend fun pullCloudOnStart() {
         if (!isOnline.value) return
-        val doc = cloudSync.pullUserProgress().getOrNull() ?: return
-        if (doc.proPlan != "FREE") prefsManager.setProEntitlement(doc.proPlan, doc.proExpiresAtEpoch)
-        val localCards = dao.observeFsrsCards().first()
-        val res = QBankPackEngine.resolveProgressConflict(
-            localUpdatedEpochMs = localCards.maxOfOrNull { it.lastReviewEpochMs } ?: prefs.value.lastSyncEpochMs,
-            cloudUpdatedEpochMs = doc.updatedAt?.toDate()?.time ?: 0L,
-            localAnsweredCount = localCards.sumOf { it.totalAttempts }.toLong(),
-            cloudAnsweredCount = doc.answeredCount
-        )
-        if (res == SyncConflictResolution.APPLY_CLOUD) {
-            if (doc.selectedTrack.isNotBlank()) prefsManager.setSelectedTrack(doc.selectedTrack)
-            if (doc.targetExamDateEpoch > 0L) prefsManager.setTargetExamDate(doc.targetExamDateEpoch)
-            if (doc.streakDays > prefs.value.streakDays) prefsManager.setStreakDays(doc.streakDays.toInt())
+        cloudSync.fetchTodayAiQuotaCount()?.let { serverQuota ->
+            prefsManager.syncDailyAiCountFromServer(serverQuota)
+        }
+        val doc = cloudSync.pullUserProgress().getOrNull()
+        if (doc != null) {
+            if (doc.proPlan != "FREE") prefsManager.setProEntitlement(doc.proPlan, doc.proExpiresAtEpoch)
+            val localCards = dao.observeFsrsCards().first()
+            val res = QBankPackEngine.resolveProgressConflict(
+                localUpdatedEpochMs = localCards.maxOfOrNull { it.lastReviewEpochMs } ?: prefs.value.lastSyncEpochMs,
+                cloudUpdatedEpochMs = doc.updatedAt?.toDate()?.time ?: 0L,
+                localAnsweredCount = localCards.sumOf { it.totalAttempts }.toLong(),
+                cloudAnsweredCount = doc.answeredCount
+            )
+            if (res == SyncConflictResolution.APPLY_CLOUD) {
+                if (doc.selectedTrack.isNotBlank()) prefsManager.setSelectedTrack(doc.selectedTrack)
+                if (doc.targetExamDateEpoch > 0L) prefsManager.setTargetExamDate(doc.targetExamDateEpoch)
+                if (doc.streakDays > prefs.value.streakDays) prefsManager.setStreakDays(doc.streakDays.toInt())
+            }
+        }
+        cloudSync.pullStudySyncSnapshot().getOrNull()?.let { snap ->
+            val cloudCards = StudySyncCodec.decodeFsrsCardsJson(snap.cardsJson)
+            if (cloudCards.isNotEmpty()) {
+                val merged = StudySyncCodec.mergeFsrsCards(dao.observeFsrsCards().first(), cloudCards)
+                merged.chunked(400).forEach { batch -> dao.upsertFsrsCards(batch) }
+            }
+            val cloudCalcs = StudySyncCodec.decodeCalcAccuracyJson(snap.calcJson)
+            if (cloudCalcs.isNotEmpty()) {
+                val mergedCalcs = StudySyncCodec.mergeCalcAccuracy(dao.observeCalcAccuracy().first(), cloudCalcs)
+                dao.upsertCalcAccuracies(mergedCalcs)
+            }
+            val cloudAttempts = StudySyncCodec.decodeExamAttemptsJson(snap.attemptsJson)
+            if (cloudAttempts.isNotEmpty()) {
+                val newAttempts = StudySyncCodec.filterNewCloudExamAttempts(dao.observeExamAttempts().first(), cloudAttempts)
+                if (newAttempts.isNotEmpty()) dao.insertExamAttempts(newAttempts)
+            }
         }
     }
 
@@ -395,11 +418,17 @@ class PharmaPathViewModel(
                 mistakeIds = cards.filter { it.isMistake }.map { it.questionId },
                 bookmarkedIds = cards.filter { it.isBookmarked }.map { it.questionId }
             )
-            if (pushRes.isSuccess) {
+            val snapshotRes = cloudSync.pushStudySyncSnapshot(
+                cards = dao.observeFsrsCards().first(),
+                calcs = dao.observeCalcAccuracy().first(),
+                attempts = dao.observeExamAttempts().first()
+            )
+            if (pushRes.isSuccess && snapshotRes.isSuccess) {
                 prefsManager.setLastSync(System.currentTimeMillis())
-                if (!silent) postStatus("تمت المزامنة السحابية بنجاح!", "Cloud sync completed!")
+                if (!silent) postStatus("تمت مزامنة السجل الكامل و FSRS-6 سحابياً بنجاح!", "Full FSRS-6 & study snapshot synced!")
             } else if (!silent) {
-                postStatus("تعذرت المزامنة: ${pushRes.exceptionOrNull()?.localizedMessage}", "Sync failed: ${pushRes.exceptionOrNull()?.localizedMessage}")
+                val err = pushRes.exceptionOrNull() ?: snapshotRes.exceptionOrNull()
+                postStatus("تعذرت المزامنة: ${err?.localizedMessage}", "Sync failed: ${err?.localizedMessage}")
             }
         } finally {
             _isSyncing.value = false
@@ -429,7 +458,7 @@ class PharmaPathViewModel(
 
     // --- Admin Controls ---
     fun loadAdminData() = viewModelScope.launch {
-        _isCloudAdmin.value = cloudSync.checkIsCloudAdmin() || userEmail.equals(FeatureFlags.ADMIN_EMAIL, ignoreCase = true)
+        _isCloudAdmin.value = cloudSync.checkIsCloudAdmin() || FeatureFlags.isBootstrapAdminEmail(userEmail)
         refreshAuditAndDiagnostics()
         if (!isAdmin || !isOnline.value) return@launch
         cloudSync.fetchAdminVouchers().onSuccess { _adminVouchers.value = it }

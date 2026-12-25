@@ -129,3 +129,16 @@ data class QBankPackChunkDoc(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class StudySyncSnapshotDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val schemaVersion: Long = 1L,
+    val cardsJson: String = "[]",
+    val calcJson: String = "[]",
+    val attemptsJson: String = "[]",
+    val cardCount: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

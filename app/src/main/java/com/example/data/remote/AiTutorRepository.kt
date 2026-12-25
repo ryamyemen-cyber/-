@@ -6,6 +6,7 @@ import com.example.data.local.LocalAiCacheEntity
 import com.example.data.local.PharmaDao
 import com.example.data.local.ReferenceEntryEntity
 import com.example.domain.OfflinePharmacistChatEngine
+import com.example.domain.PatientDataRedactor
 import com.example.domain.QBankPackEngine
 import com.example.domain.QuestionItem
 import com.google.firebase.Firebase
@@ -141,17 +142,36 @@ class AiTutorRepository(
         language: String,
         deepMode: Boolean,
         isOnline: Boolean,
-        preferOffline: Boolean = false
+        preferOffline: Boolean = false,
+        isPro: Boolean = false
     ): Flow<AiTutorUiState> = flow {
-        val normalizedIntent = userQuestion.trim().lowercase().replace(Regex("\\s+"), " ").take(100)
+        val piiCheck = PatientDataRedactor.inspect(userQuestion)
+        val historyHasPhi = chatHistory.any { PatientDataRedactor.inspect(it.text).hasPhi }
+
+        val safeOfflineQuestion = if (piiCheck.hasPhi) piiCheck.redactedPreview else userQuestion
         val offlineAnswer = OfflinePharmacistChatEngine.answerOffline(
-            userPrompt = userQuestion,
+            userPrompt = safeOfflineQuestion,
             questionContext = questionItem,
             allQuestions = allQuestions,
             references = references,
             customDoors = customDoors,
             language = language
         )
+
+        if (piiCheck.hasPhi || historyHasPhi) {
+            val cats = piiCheck.matchedCategories.joinToString(", ").ifBlank { "PII/PHI" }
+            val warning = if (language == "ar") {
+                "تنبيه حماية الخصوصية ($cats): تم رصد بيانات قد تُعرّف شخصاً أو مريضاً حقيقياً (مثل رقم هاتف أو بريد أو رقم هوية/ملف). مُنع الإرسال إلى السحابة لحماية الخصوصية — أزل هذه المعرّفات أو اعتمد الصيدلي الأوفلاين أدناه."
+            } else {
+                "Privacy Guard ($cats): Potential real-patient or personal identifier detected. Cloud transmission to Gemini/Firestore was blocked — remove identifiers or use offline synthesis below."
+            }
+            emit(AiTutorUiState.Error(message = warning, offlineFallbackText = "$warning\n\n$offlineAnswer"))
+            return@flow
+        }
+
+        val categoricalIntent = if (deepMode) "mcq_explain_deep" else "mcq_explain_fast"
+        val isCanonicalQuestionCacheable = questionId != "GENERAL" &&
+            questionId.matches(Regex("^[a-zA-Z0-9_\\-]{3,64}$"))
 
         if (preferOffline) {
             emit(
@@ -190,20 +210,34 @@ class AiTutorRepository(
 
         emit(AiTutorUiState.Loading)
 
-        if (isSingleTurnForCache) {
+        if (isSingleTurnForCache && isCanonicalQuestionCacheable) {
             val cloudHit = cloudSync.getSharedAiCache(cacheKey)
             if (cloudHit != null && cloudHit.responseText.isNotBlank()) {
                 dao.insertCachedAiResponse(
                     LocalAiCacheEntity(
                         cacheKey = cacheKey,
                         questionId = questionId,
-                        intent = normalizedIntent,
+                        intent = categoricalIntent,
                         language = language,
                         responseText = cloudHit.responseText,
                         modelUsed = cloudHit.modelUsed
                     )
                 )
                 emit(AiTutorUiState.Success(cloudHit.responseText, "${cloudHit.modelUsed} (Shared Cache)", fromCache = true))
+                return@flow
+            }
+        }
+
+        val quotaRes = cloudSync.consumeDailyAiQuota(isPro)
+        if (quotaRes.isFailure) {
+            val errMsg = quotaRes.exceptionOrNull()?.message.orEmpty()
+            if ("DAILY_AI_QUOTA_EXCEEDED" in errMsg || "PERMISSION_DENIED" in errMsg) {
+                val limitMsg = if (language == "ar") {
+                    "وصلت للحد اليومي السحابي المسموح لحسابك اليوم. استخدم الصيدلي الأوفلاين غير المحدود أدناه أو فعّل باقة Pro."
+                } else {
+                    "Server daily AI quota reached for your account today. Use unlimited Offline Pharmacist Synthesis below or upgrade to Pro."
+                }
+                emit(AiTutorUiState.Error(message = limitMsg, offlineFallbackText = offlineAnswer))
                 return@flow
             }
         }
@@ -292,13 +326,15 @@ class AiTutorRepository(
                         LocalAiCacheEntity(
                             cacheKey = cacheKey,
                             questionId = questionId,
-                            intent = normalizedIntent,
+                            intent = categoricalIntent,
                             language = language,
                             responseText = finalText,
                             modelUsed = usedModel
                         )
                     )
-                    cloudSync.saveSharedAiCache(cacheKey, questionId, normalizedIntent, language, finalText, usedModel)
+                    if (isCanonicalQuestionCacheable) {
+                        cloudSync.saveSharedAiCache(cacheKey, questionId, categoricalIntent, language, finalText, usedModel)
+                    }
                 }
                 emit(AiTutorUiState.Success(finalText, usedModel, fromCache = false))
             }

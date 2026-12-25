@@ -27,8 +27,14 @@ object FeatureFlags {
     // Active at T0 ($0 launch): Local Zero-PHI Clinical Calculators, Monographs, FEFO, OTC
     const val ENABLE_CLINICAL_MODULES: Boolean = true
 
-    // Bootstrapped founder admin email matching firestore.rules
-    const val ADMIN_EMAIL: String = "maaa-90000@hotmail.com"
+    // SHA-256 of normalized lowercase founder admin email matching firestore.rules (no plaintext PII in client APK)
+    const val ADMIN_EMAIL_SHA256: String = "8fea21b9b789d5346d16224e42270b1d86e8a38dd7515aaf9fa1905f72ceecb2"
+
+    fun isBootstrapAdminEmail(email: String?): Boolean {
+        val clean = email?.trim()?.lowercase().orEmpty()
+        if (clean.isBlank()) return false
+        return com.example.domain.QBankPackEngine.sha256Hex(clean) == ADMIN_EMAIL_SHA256
+    }
 
     // Daily AI Companion query caps
     const val FREE_DAILY_AI_LIMIT: Int = 5

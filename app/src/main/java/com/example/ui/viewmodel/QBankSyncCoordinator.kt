@@ -12,6 +12,7 @@ import com.example.data.remote.CloudSyncRepository
 import com.example.domain.AcademicSubject
 import com.example.domain.BatchValidationReport
 import com.example.domain.BilingualText
+import com.example.domain.ContentProvenanceTier
 import com.example.domain.ContentReviewStatus
 import com.example.domain.FipCluster
 import com.example.domain.QBankPackChunk
@@ -24,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -147,11 +149,15 @@ class QBankSyncCoordinator(
                 )
                 val entities = approvedItems.map { q ->
                     QuestionEntity.fromDomain(
-                        q = q.copy(verificationStatus = ContentReviewStatus.APPROVED),
+                        q = q.copy(
+                            verificationStatus = ContentReviewStatus.APPROVED,
+                            provenanceTier = ContentProvenanceTier.HUMAN_VERIFIED
+                        ),
                         packId = metadata.packId,
                         packVersion = metadata.packVersion,
                         reviewedBy = metadata.reviewedBy,
-                        reviewNotes = metadata.reviewNotes
+                        reviewNotes = metadata.reviewNotes,
+                        provenanceTier = ContentProvenanceTier.HUMAN_VERIFIED
                     )
                 }
                 dao.commitVerifiedPackAtomic(packEntity, entities)
@@ -199,7 +205,10 @@ class QBankSyncCoordinator(
             )
             return
         }
-        val existingIds = dao.getAllQuestionIds().toSet()
+        val existingPack = dao.getPackById(cleanPackId)
+        val nextVersion = (existingPack?.packVersion ?: 0) + 1
+        val draftId = "${cleanPackId}_v${nextVersion}"
+        val existingIds = collectKnownAndPendingQuestionIds(excludingDraftId = draftId)
         val report = PharmaDatabase.validateJsonBatchForHumanReview(rawJson, existingIds)
         _lastValidationReport.value = report
 
@@ -211,11 +220,8 @@ class QBankSyncCoordinator(
             return
         }
 
-        val existingPack = dao.getPackById(cleanPackId)
-        val nextVersion = (existingPack?.packVersion ?: 0) + 1
         val canonicalJson = QBankPackEngine.serializeQuestionsCanonical(report.validQuestions)
         val chunks = QBankPackEngine.splitIntoChunks(cleanPackId, nextVersion, report.validQuestions)
-        val draftId = "${cleanPackId}_v${nextVersion}"
 
         dao.upsertDraft(
             QBankPackDraftEntity(
@@ -244,6 +250,18 @@ class QBankSyncCoordinator(
         )
     }
 
+    private suspend fun collectKnownAndPendingQuestionIds(excludingDraftId: String? = null): Set<String> {
+        val ids = dao.getAllQuestionIds().toMutableSet()
+        val drafts = dao.observeAllDrafts().first()
+        for (draft in drafts) {
+            if (draft.draftId == excludingDraftId) continue
+            if (draft.status == ContentReviewStatus.REJECTED) continue
+            val parsed = QBankPackEngine.parseAndValidateBatch(draft.stagedQuestionsJson)
+            parsed.validQuestions.forEach { ids.add(it.id) }
+        }
+        return ids
+    }
+
     suspend fun importMultiFilesForHumanReview(
         context: Context,
         uris: List<Uri>,
@@ -252,6 +270,7 @@ class QBankSyncCoordinator(
         if (uris.isEmpty()) return
         var stagedFiles = 0
         var totalQs = 0
+        val runningKnownIds = collectKnownAndPendingQuestionIds().toMutableSet()
         for ((index, uri) in uris.withIndex()) {
             val rawText = withContext(Dispatchers.IO) {
                 runCatching {
@@ -264,8 +283,7 @@ class QBankSyncCoordinator(
                 }.getOrNull()
             }
             if (rawText.isNullOrBlank()) continue
-            val existingIds = dao.getAllQuestionIds().toSet()
-            val report = PharmaDatabase.validateJsonBatchForHumanReview(rawText, existingIds)
+            val report = PharmaDatabase.validateJsonBatchForHumanReview(rawText, runningKnownIds)
             _lastValidationReport.value = report
             if (report.isValid) {
                 val packId = "saf_import_${System.currentTimeMillis() % 100000}_$index"
@@ -292,6 +310,7 @@ class QBankSyncCoordinator(
                         stagedQuestionsJson = canonical
                     )
                 )
+                report.validQuestions.forEach { runningKnownIds.add(it.id) }
                 stagedFiles++
                 totalQs += report.validQuestions.size
             }
@@ -420,11 +439,15 @@ class QBankSyncCoordinator(
             )
             val approvedEntities = parsed.validQuestions.map { q ->
                 QuestionEntity.fromDomain(
-                    q = q.copy(verificationStatus = ContentReviewStatus.APPROVED),
+                    q = q.copy(
+                        verificationStatus = ContentReviewStatus.APPROVED,
+                        provenanceTier = ContentProvenanceTier.HUMAN_VERIFIED
+                    ),
                     packId = draft.targetPackId,
                     packVersion = draft.targetPackVersion,
                     reviewedBy = currentUserId,
-                    reviewNotes = cleanNotes
+                    reviewNotes = cleanNotes,
+                    provenanceTier = ContentProvenanceTier.HUMAN_VERIFIED
                 )
             }
             dao.commitVerifiedPackAtomic(approvedPack, approvedEntities)
@@ -529,11 +552,18 @@ class QBankSyncCoordinator(
             displayNumber = newId,
             source = "إضافة شخصية — الأدهم فارما",
             hintAr = hintAr.trim(),
-            customDoorId = customDoorId.trim()
+            customDoorId = customDoorId.trim(),
+            provenanceTier = ContentProvenanceTier.USER_AUTHORED
         )
         val existingUserPack = dao.getPackById("user_authored_v1")
         val existingQuestions = dao.getQuestionsByPackId("user_authored_v1")
-        val updatedEntities = existingQuestions + QuestionEntity.fromDomain(item, packId = "user_authored_v1")
+        val updatedEntities = existingQuestions + QuestionEntity.fromDomain(
+            q = item,
+            packId = "user_authored_v1",
+            reviewedBy = currentUserId,
+            provenanceTier = ContentProvenanceTier.USER_AUTHORED
+        )
+        val userPackSha = QBankPackEngine.computePackChecksum(updatedEntities.map { it.toDomain() })
         dao.commitVerifiedPackAtomic(
             pack = QBankPackEntity(
                 packId = "user_authored_v1",
@@ -550,7 +580,7 @@ class QBankSyncCoordinator(
                 chunkCount = 1,
                 status = ContentReviewStatus.APPROVED,
                 sourceLicenseSummary = "Personal Study Notes",
-                contentSha256 = QBankPackEngine.sha256Hex("user_authored_v1:${updatedEntities.size}"),
+                contentSha256 = userPackSha,
                 reviewedBy = currentUserId,
                 reviewedAtEpochMs = System.currentTimeMillis(),
                 reviewNotes = "Local user-authored question bank",

@@ -71,6 +71,7 @@ import com.example.data.local.CustomDoorEntity
 import com.example.data.local.ExamAttemptEntity
 import com.example.data.local.FsrsCardEntity
 import com.example.domain.AcademicSubject
+import com.example.domain.ContentProvenanceTier
 import com.example.domain.FipCluster
 import com.example.domain.QuestionItem
 import com.example.ui.components.ReportErrorDialog
@@ -335,6 +336,42 @@ private fun InstantPracticeSection(
                                         Text(currentQuestion.updatedScientificBadge, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                     }
                                 }
+                            }
+
+                            val (provLabel, provBg, provFg) = when (currentQuestion.provenanceTier) {
+                                ContentProvenanceTier.HUMAN_VERIFIED -> Triple(
+                                    bi(isArabic, "✓ مدقق بشرياً", "✓ Peer Reviewed"),
+                                    EmeraldGreenContainer,
+                                    OnEmeraldGreenContainer
+                                )
+                                ContentProvenanceTier.LEGACY_UNAUDITED_IMPORT -> Triple(
+                                    bi(isArabic, "⚠ أرشيف مستورد — قيد التدقيق", "⚠ Legacy Archive · Audit Pending"),
+                                    WarningAmberContainer,
+                                    MaterialTheme.colorScheme.onSurface
+                                )
+                                ContentProvenanceTier.USER_AUTHORED -> Triple(
+                                    bi(isArabic, "✎ إضافة شخصية", "✎ Personal"),
+                                    MaterialTheme.colorScheme.tertiaryContainer,
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                else -> Triple(
+                                    bi(isArabic, "★ نواة منتقاة", "★ Curated Core"),
+                                    MaterialTheme.colorScheme.secondaryContainer,
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = provBg,
+                                modifier = Modifier.testTag("question_provenance_badge")
+                            ) {
+                                Text(
+                                    text = provLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = provFg,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
                             }
 
                             Text("${bi(isArabic, currentQuestion.subject.labelAr, currentQuestion.subject.labelEn)} · ${currentQuestion.source.ifBlank { "FIP ${currentQuestion.fipDomain}" }}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)

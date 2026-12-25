@@ -11,6 +11,7 @@ import com.example.data.remote.AiTutorRepository
 import com.example.data.remote.AiTutorUiState
 import com.example.data.remote.ChatMessage
 import com.example.domain.OfflineSearchEngine
+import com.example.domain.PatientDataRedactor
 import com.example.domain.QuestionItem
 import com.example.domain.ScientificAuditAgent
 import com.example.domain.ScientificAuditReport
@@ -129,7 +130,23 @@ class HybridChatAndAuditCoordinator(
         val trimmed = userQuestion.trim()
         if (trimmed.isBlank()) return
 
-        val limit = if (currentPrefs.isProActive || FeatureFlags.ENABLE_PAID_GEMINI_TIER) {
+        val piiCheck = PatientDataRedactor.inspect(trimmed)
+        if (piiCheck.hasPhi && !preferOffline && isOnline) {
+            val cats = piiCheck.matchedCategories.joinToString(", ")
+            val msg = if (currentPrefs.isArabic) {
+                "تم حظر الإرسال السحابي حفاظاً على الخصوصية ($cats): لا تُدخل أسماء مرضى حقيقيين أو أرقام هواتف أو هويات أو أرقام ملفات. استخدم بيانات مجهولة أو الصيدلي الأوفلاين."
+            } else {
+                "Cloud send blocked by Privacy Guard ($cats): Never enter real patient names, phone numbers, national IDs, or file numbers. Anonymize your text or use Offline Pharmacist."
+            }
+            _aiTutorState.value = AiTutorUiState.Error(
+                message = msg,
+                offlineFallbackText = "$msg\n\n${piiCheck.redactedPreview}"
+            )
+            return
+        }
+
+        val isPro = currentPrefs.isProActive || FeatureFlags.ENABLE_PAID_GEMINI_TIER
+        val limit = if (isPro) {
             FeatureFlags.PRO_DAILY_AI_LIMIT
         } else {
             FeatureFlags.FREE_DAILY_AI_LIMIT
@@ -150,7 +167,7 @@ class HybridChatAndAuditCoordinator(
         val userMsg = ChatMessage(
             id = "u_${UUID.randomUUID().toString().take(8)}",
             isUser = true,
-            text = trimmed
+            text = if (piiCheck.hasPhi) piiCheck.redactedPreview else trimmed
         )
         val historySnapshot = _chatMessages.value + userMsg
         _chatMessages.value = historySnapshot
@@ -171,7 +188,8 @@ class HybridChatAndAuditCoordinator(
                 language = lang,
                 deepMode = deepMode,
                 isOnline = isOnline,
-                preferOffline = preferOffline
+                preferOffline = preferOffline,
+                isPro = isPro
             ).collect { state ->
                 _aiTutorState.value = state
                 when (state) {

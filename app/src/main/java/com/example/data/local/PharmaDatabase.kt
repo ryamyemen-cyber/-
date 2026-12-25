@@ -26,7 +26,7 @@ import com.example.domain.SupplementarySeedQBank
         LocalAiCacheEntity::class,
         SyncOutboxEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class PharmaDatabase : RoomDatabase() {
@@ -40,7 +40,7 @@ abstract class PharmaDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE questions ADD COLUMN packId TEXT NOT NULL DEFAULT 'starter_core_v1'")
                 db.execSQL("ALTER TABLE questions ADD COLUMN packVersion INTEGER NOT NULL DEFAULT 1")
-                db.execSQL("ALTER TABLE questions ADD COLUMN reviewedBy TEXT NOT NULL DEFAULT 'system_verified_seed'")
+                db.execSQL("ALTER TABLE questions ADD COLUMN reviewedBy TEXT NOT NULL DEFAULT 'curated_clinical_seed'")
                 db.execSQL("ALTER TABLE questions ADD COLUMN reviewNotes TEXT NOT NULL DEFAULT ''")
 
                 db.execSQL("ALTER TABLE sync_outbox ADD COLUMN clientMutationId TEXT NOT NULL DEFAULT ''")
@@ -152,13 +152,26 @@ abstract class PharmaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration v3 -> v4 adding explicit provenanceTier and normalizing
+         * provenance metadata for bundled imported archives vs curated seeds.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE questions ADD COLUMN provenanceTier TEXT NOT NULL DEFAULT 'CURATED_CLINICAL_SEED'")
+                db.execSQL("UPDATE questions SET provenanceTier = 'LEGACY_UNAUDITED_IMPORT', reviewedBy = 'bundled_asset_import' WHERE packId = 'adham_master_2363_v1'")
+                db.execSQL("UPDATE questions SET provenanceTier = 'USER_AUTHORED' WHERE packId = 'user_authored_v1'")
+                db.execSQL("UPDATE qbank_packs SET reviewedBy = 'bundled_asset_import', reviewNotes = 'Bundled offline archive — structural validation passed; ongoing peer review' WHERE packId = 'adham_master_2363_v1'")
+            }
+        }
+
         fun getInstance(context: Context): PharmaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     PharmaDatabase::class.java,
                     "pharmapath_offline_v1.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -173,7 +186,9 @@ abstract class PharmaDatabase : RoomDatabase() {
             val now = System.currentTimeMillis()
 
             if (dao.getPackById("starter_core_v1") == null) {
-                val seedItems = SeedQBank.all
+                val seedItems = SeedQBank.all.map {
+                    it.copy(provenanceTier = com.example.domain.ContentProvenanceTier.CURATED_CLINICAL_SEED)
+                }
                 val checksum = QBankPackEngine.computePackChecksum(seedItems)
                 dao.commitVerifiedPackAtomic(
                     pack = QBankPackEntity(
@@ -192,17 +207,26 @@ abstract class PharmaDatabase : RoomDatabase() {
                         status = ContentReviewStatus.APPROVED,
                         sourceLicenseSummary = "OpenFDA / DailyMed + WHO EML + Yemen Law 26/2002",
                         contentSha256 = checksum,
-                        reviewedBy = "system_verified_seed",
+                        reviewedBy = "curated_clinical_seed",
                         reviewedAtEpochMs = now,
-                        reviewNotes = "Pre-bundled verified starter pack",
+                        reviewNotes = "Curated starter bank with explicit pharmacology references",
                         lastSyncedEpochMs = now
                     ),
-                    approvedQuestions = seedItems.map { QuestionEntity.fromDomain(it, packId = "starter_core_v1") }
+                    approvedQuestions = seedItems.map {
+                        QuestionEntity.fromDomain(
+                            q = it,
+                            packId = "starter_core_v1",
+                            reviewedBy = "curated_clinical_seed",
+                            provenanceTier = com.example.domain.ContentProvenanceTier.CURATED_CLINICAL_SEED
+                        )
+                    }
                 )
             }
 
             if (dao.getPackById("adham_supplementary_v1") == null) {
-                val supItems = SupplementarySeedQBank.all
+                val supItems = SupplementarySeedQBank.all.map {
+                    it.copy(provenanceTier = com.example.domain.ContentProvenanceTier.CURATED_CLINICAL_SEED)
+                }
                 val supChecksum = QBankPackEngine.computePackChecksum(supItems)
                 dao.commitVerifiedPackAtomic(
                     pack = QBankPackEntity(
@@ -221,12 +245,19 @@ abstract class PharmaDatabase : RoomDatabase() {
                         status = ContentReviewStatus.APPROVED,
                         sourceLicenseSummary = "ISMP Safety + ADA + Jawetz + Wilson & Gisvold + Ansel",
                         contentSha256 = supChecksum,
-                        reviewedBy = "system_verified_seed",
+                        reviewedBy = "curated_clinical_seed",
                         reviewedAtEpochMs = now,
-                        reviewNotes = "Supplementary curated bank filling thin academic doors",
+                        reviewNotes = "Curated supplementary academic doors bank",
                         lastSyncedEpochMs = now
                     ),
-                    approvedQuestions = supItems.map { QuestionEntity.fromDomain(it, packId = "adham_supplementary_v1") }
+                    approvedQuestions = supItems.map {
+                        QuestionEntity.fromDomain(
+                            q = it,
+                            packId = "adham_supplementary_v1",
+                            reviewedBy = "curated_clinical_seed",
+                            provenanceTier = com.example.domain.ContentProvenanceTier.CURATED_CLINICAL_SEED
+                        )
+                    }
                 )
             }
 
@@ -235,12 +266,12 @@ abstract class PharmaDatabase : RoomDatabase() {
                 val parsed = runCatching { AssetsQBankSeeder.parseFromAssets(context) }.getOrNull()
                 if (parsed != null && parsed.questions.isNotEmpty()) {
                     bundledRefs.addAll(parsed.references)
-                    val masterSha = QBankPackEngine.sha256Hex("adham_master_2363_v1:${parsed.questions.size}")
+                    val masterSha = QBankPackEngine.computePackChecksum(parsed.questions.map { it.toDomain() })
                     dao.commitVerifiedPackAtomic(
                         pack = QBankPackEntity(
                             packId = "adham_master_2363_v1",
-                            titleEn = "Al-Adham Pharma Master QBank (2,363 Audited MCQs)",
-                            titleAr = "بنك الأدهم فارما الشامل (2,363 سؤالاً مدققاً)",
+                            titleEn = "Al-Adham Pharma Master QBank (2,363 Imported MCQs)",
+                            titleAr = "بنك الأدهم فارما الشامل (2,363 سؤالاً — أرشيف مستورد)",
                             country = "YEMEN_KSA_GCC",
                             examTrack = "MULTI_TRACK",
                             specialty = "Full Pharmacy Curriculum & SPLE",
@@ -251,11 +282,11 @@ abstract class PharmaDatabase : RoomDatabase() {
                             questionCount = parsed.questions.size,
                             chunkCount = (parsed.questions.size + 99) / 100,
                             status = ContentReviewStatus.APPROVED,
-                            sourceLicenseSummary = "Al-Adham Pharma Audited Master Bank (Katzung, Lippincott, Radwan, Law 26/2002, SPLE 1000Q)",
+                            sourceLicenseSummary = "Al-Adham Legacy Archive (Katzung, Lippincott, Radwan, Law 26/2002, SPLE 1000Q)",
                             contentSha256 = masterSha,
-                            reviewedBy = "system_verified_seed",
+                            reviewedBy = "bundled_asset_import",
                             reviewedAtEpochMs = now,
-                            reviewNotes = "Pre-bundled verified offline master bank",
+                            reviewNotes = "Bundled offline archive — structural validation passed; ongoing clinical peer review",
                             lastSyncedEpochMs = now
                         ),
                         approvedQuestions = parsed.questions

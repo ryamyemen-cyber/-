@@ -148,12 +148,47 @@
         "packId", "packVersion", "schemaVersion", "chunkIndex", "questionCount",
         "chunkSha256", "questionsJson", "packStatus", "createdBy", "createdAt", "updatedAt"
       ]
+    },
+    "AiDailyQuota": {
+      "title": "AiDailyQuota",
+      "description": "Server-enforced monotonic daily Gemini API quota counter per user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dayKey": { "type": "string" },
+        "count": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dayKey", "count", "updatedAt"]
+    },
+    "StudySyncSnapshot": {
+      "title": "StudySyncSnapshot",
+      "description": "Compact full FSRS-6 card states, calculation accuracies, and exam attempts snapshot for multi-device restore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "schemaVersion": { "type": "integer" },
+        "cardsJson": { "type": "string" },
+        "calcJson": { "type": "string" },
+        "attemptsJson": { "type": "string" },
+        "cardCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "schemaVersion", "cardsJson", "calcJson", "attemptsJson", "cardCount", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserProgress",
       "description": "Single compact user progress & entitlement document (< 15 KB)."
+    },
+    "/users/{userId}/quotas/{dayKey}": {
+      "schema": "AiDailyQuota",
+      "description": "Server-enforced daily AI quota document (monotonic increment only; 5 free / 50 Pro)."
+    },
+    "/users/{userId}/syncState/{docId}": {
+      "schema": "StudySyncSnapshot",
+      "description": "Full FSRS-6, calculation stats, and exam attempt snapshot per user."
     },
     "/errorReports/{reportId}": {
       "schema": "ErrorReport",
@@ -165,7 +200,7 @@
     },
     "/aiCache/{cacheKey}": {
       "schema": "AiCacheEntry",
-      "description": "SHA-256 keyed semantic cache for AI tutor explanations."
+      "description": "SHA-256 keyed semantic cache for canonical MCQ tutor explanations only."
     },
     "/qbankPackStatuses/{packId}": {
       "schema": "QBankPackStatus",

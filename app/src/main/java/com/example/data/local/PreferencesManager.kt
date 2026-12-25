@@ -105,6 +105,16 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
+    suspend fun syncDailyAiCountFromServer(serverCount: Int) {
+        val today = todayKey()
+        context.dataStore.edit {
+            val prevDate = it[Keys.DAILY_AI_DATE].orEmpty()
+            val localCount = if (prevDate == today) (it[Keys.DAILY_AI_COUNT] ?: 0) else 0
+            it[Keys.DAILY_AI_DATE] = today
+            it[Keys.DAILY_AI_COUNT] = maxOf(localCount, serverCount.coerceAtLeast(0))
+        }
+    }
+
     suspend fun setLastSync(epochMs: Long) {
         context.dataStore.edit { it[Keys.LAST_SYNC] = epochMs }
     }

@@ -34,11 +34,14 @@ data class DrugInteractionResult(
  */
 interface IDrugInteractionProvider {
     val providerName: String
+    val curatedPairCount: Int
+    val scopeNoticeAr: String
+    val scopeNoticeEn: String
     fun checkInteraction(drug1: String, drug2: String): DrugInteractionResult?
 }
 
 class OpenFdaOfflineDdiAdapter : IDrugInteractionProvider {
-    override val providerName: String = "OpenFDA / DailyMed Offline Label Pack (Level 0)"
+    override val providerName: String = "OpenFDA / DailyMed Curated High-Risk DDI Pack (25 Pairs)"
 
     private val pairs = listOf(
         DrugInteractionResult(
@@ -120,8 +123,137 @@ class OpenFdaOfflineDdiAdapter : IDrugInteractionProvider {
             "Empirically reduce warfarin dose by 30–50% and check INR weekly.",
             "خفّض جرعة الوارفارين 30–50% وتابع INR أسبوعياً.",
             "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Methotrexate", "Ibuprofen", "MAJOR",
+            "NSAIDs reduce renal tubular secretion of methotrexate, risking severe myelosuppression and mucositis.",
+            "مضادات الالتهاب تقلل طرح الميثوتريكسات الكلوي وتزيد خطر تثبيط نخاع العظم والسمية.",
+            "Avoid NSAIDs especially with intermediate/high-dose MTX; monitor CBC, SCr, LFTs.",
+            "تجنب NSAIDs مع الميثوتريكسات (وخاصة الجرعات المتوسطة/العالية) وراقب صورة الدم والكلى.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Lithium", "Hydrochlorothiazide", "MAJOR",
+            "Thiazide-induced sodium depletion increases proximal tubular lithium reabsorption.",
+            "نقص الصوديوم بسبب الثيازيد يزيد إعادة امتصاص الليثيوم ويرفع تركيزه للحد السام.",
+            "Reduce lithium dose ~25–50% when starting thiazides and monitor serum lithium closely.",
+            "خفّض جرعة الليثيوم وراقب تركيزه بالدم أسبوعياً عند بدء الثيازيد.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Digoxin", "Amiodarone", "MAJOR",
+            "P-glycoprotein inhibition doubles serum digoxin levels and increases AV block risk.",
+            "تثبيط ناقل P-gp يضاعف مستوى الديجوكسين ويزيد خطر إحصار التوصيل القلبي.",
+            "Halve digoxin dose when initiating amiodarone and check serum digoxin & ECG.",
+            "خفّض جرعة الديجوكسين بمقدار النصف عند إضافة الأميودارون وراقب التخطيط والتركيز.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Warfarin", "Trimethoprim-Sulfamethoxazole", "MAJOR",
+            "Potent CYP2C9 inhibition plus gut flora reduction sharply elevates INR and bleeding risk.",
+            "تثبيط CYP2C9 الشديد يرفع INR سريعاً ويسبب نزيفاً حاداً.",
+            "Avoid TMP-SMX if alternatives exist, or reduce warfarin ~25–40% and check INR in 3 days.",
+            "تجنب كوتريموكسازول إن أمكن، أو خفّض الوارفارين وافحص INR خلال 3 أيام.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Atorvastatin", "Gemfibrozil", "MAJOR",
+            "Gemfibrozil inhibits OATP1B1 hepatic uptake and glucuronidation of statins, raising myopathy risk.",
+            "جيمفيبروزيل يثبط التخلص الكبدي للستاتين ويرفع خطر انحلال العضلات بشدة.",
+            "Avoid gemfibrozil with statins; choose fenofibrate if a fibrate is clinically required.",
+            "تجنب جمع جيمفيبروزيل مع الستاتين؛ يُفضل Fenofibrate عند الحاجة السريرية.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Sertraline", "Tramadol", "MAJOR",
+            "Additive serotonergic excess (serotonin syndrome) plus CYP2D6 inhibition lowering O-desmethyltramadol.",
+            "خطر متلازمة السيروتونين وارتفاع قابلية التشنجات العصبية مع ضعف تسكين الألم.",
+            "Use non-serotonergic analgesia or monitor closely for agitation, clonus, hyperreflexia.",
+            "استخدم بدائل مسكنة غير سيروتونينية أو راقب أعراض التهيج والرعاش والحرارة.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Fluoxetine", "Linezolid", "CONTRAINDICATED",
+            "Linezolid is a reversible non-selective MAO inhibitor risking fatal serotonin syndrome with SSRIs.",
+            "لينيزوليد يثبط MAO ويفجر متلازمة سيروتونين خطيرة ومهددة للحياة مع SSRIs.",
+            "Avoid concomitant use; washout SSRIs (5 weeks for fluoxetine) unless emergency monitoring.",
+            "ممنوع الجمع بينهما إلا لضرورة قصوى تحت مراقبة مشددة لمتلازمة السيروتونين.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Spironolactone", "Potassium Chloride", "MAJOR",
+            "Combined potassium retention and exogenous K+ supplementation cause dangerous hyperkalemia.",
+            "الجمع بين مدر حافظ للبوتاسيوم ومكملات البوتاسيوم يسبب فرط بوتاسيوم قاتل بالقلب.",
+            "Discontinue K+ supplements unless documented refractory hypokalemia with frequent labs.",
+            "أوقف مكملات البوتاسيوم تماماً ما لم يثبت نقص شديد مع مراقبة مخبرية متكررة.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Carbamazepine", "Ethinyl Estradiol", "MAJOR",
+            "Strong CYP3A4 induction accelerates oral contraceptive clearance causing contraceptive failure.",
+            "تحريض CYP3A4 يسرّع تكسير حبوب منع الحمل ويسبب فشلها وحدوث حمل غير مخطط.",
+            "Use non-hormonal or barrier/copper IUD contraception; counsel patient explicitly.",
+            "استخدم وسيلة منع حمل غير هرمونية أو لولب نحاسي ووضّح ذلك للمريضة.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Allopurinol", "Azathioprine", "CONTRAINDICATED",
+            "Xanthine oxidase inhibition blocks 6-mercaptopurine catabolism causing severe pancytopenia.",
+            "تثبيط أوكسيديز الزانثين يمنع تكسير أزاثيوبرين ويؤدي لهبوط حاد وخطير في كريات الدم.",
+            "Avoid combination or reduce azathioprine dose by 65–75% with weekly CBC checks.",
+            "تجنب الجمع، وإذا لزم طبياً تُخفض جرعة أزاثيوبرين 65–75% مع مراقبة CBC أسبوعياً.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Levothyroxine", "Ferrous Sulfate", "MODERATE",
+            "Insoluble ferric-thyroxine complexes form in the gut, markedly reducing T4 absorption.",
+            "الحديد يرتبط بالليفوثيروكسين في الأمعاء ويمنع امتصاص هرمون الغدة الدرقية.",
+            "Separate levothyroxine and iron/calcium supplements by at least 4 hours.",
+            "افصل الليفوثيروكسين عن حبوب الحديد أو الكالسيوم بـ 4 ساعات على الأقل.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Rifampin", "Warfarin", "MAJOR",
+            "Potent CYP2C9/CYP3A4 induction drastically lowers warfarin levels; abrupt stopping spikes INR.",
+            "ريفامبين يحفز تكسير الوارفارين بشدة فيضعف المميع، وعند إيقافه يقفز INR فجأة.",
+            "Avoid if possible or monitor INR every 2–3 days during rifampin initiation & cessation.",
+            "راقب INR كل 2–3 أيام عند بدء ريفامبين وعند إيقافه لتعديل الجرعة بأمان.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Gentamicin", "Furosemide", "MAJOR",
+            "Additive loop diuretic and aminoglycoside ototoxicity (cochlear/vestibular) & nephrotoxicity.",
+            "تآزر في السمية الكلوية والسمعية (تلف العصب السمعي) عند اجتماعهما وريدياً.",
+            "Avoid concurrent high-dose loop diuretics; monitor SCr, trough levels, and hearing.",
+            "تجنب الجمع بجرعات عالية وراقب الكرياتينين ومستوى الجنتاميسين وحاسة السمع.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Erythromycin", "Theophylline", "MAJOR",
+            "CYP1A2/3A4 inhibition decreases theophylline clearance causing seizures and tachyarrhythmias.",
+            "تثبيط استقلاب الثيوفيلين يرفع مستواه للحد السام (تشنجات واضطراب نظم القلب).",
+            "Prefer azithromycin or reduce theophylline dose 25% and monitor serum concentration.",
+            "يفضل استبدال الإريثرومايسين بأزيثرومايسين أو خفض الثيوفيلين ومراقبة مستواه.",
+            "DailyMed FDA SPL"
+        ),
+        DrugInteractionResult(
+            "Colchicine", "Clarithromycin", "CONTRAINDICATED",
+            "Dual CYP3A4 and P-gp inhibition triggers fatal colchicine neuromyopathy and marrow failure.",
+            "تثبيط CYP3A4 وP-gp معاً يرفع الكولشيسين لمستوى قاتل خاصة في مرضى الكلى والكبد.",
+            "Contraindicated in renal/hepatic impairment; otherwise reduce colchicine or switch macrolide.",
+            "ممنوع في اعتلال الكلى أو الكبد؛ يجب استبدال المضاد الحيوي بأزيثرومايسين.",
+            "OpenFDA Boxed Label"
         )
     )
+
+    override val curatedPairCount: Int
+        get() = pairs.size
+
+    override val scopeNoticeAr: String =
+        "تنبيه حدود الفحص: هذه الأداة تفحص $curatedPairCount زوجاً دوائياً عالي الخطورة منتقى من نشرات OpenFDA/DailyMed فقط. عدم ظهور تحذير هنا لا يعني انعدام التداخل الدوائي — راجع Lexicomp أو Micromedex أو UpToDate قبل الصرف السريري."
+
+    override val scopeNoticeEn: String =
+        "Scope Notice: Offline checker screens $curatedPairCount curated high-risk OpenFDA/DailyMed pairs only. Absence of a flagged result does NOT guarantee safety — always consult Lexicomp, Micromedex, or official SPL labeling before dispensing."
 
     override fun checkInteraction(drug1: String, drug2: String): DrugInteractionResult? {
         val d1 = drug1.trim().lowercase()

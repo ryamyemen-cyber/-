@@ -385,9 +385,22 @@ test("6. Error reports & AI cache permissions", async () => {
   await assertSucceeds(
     aliceDb.collection("aiCache").doc("a".repeat(64)).set({
       questionId: "PHARM-0001",
-      intent: "explain_rationale",
+      intent: "mcq_explain_fast",
       language: "ar",
       responseText: "الشرح التعليمي المبسط لآلية عمل الدواء...",
+      modelUsed: "gemini-3.5-flash-lite",
+      createdBy: ALICE_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  // General free-text prompts CANNOT be written to shared aiCache
+  await assertFails(
+    aliceDb.collection("aiCache").doc("b".repeat(64)).set({
+      questionId: "GENERAL",
+      intent: "my secret patient chat",
+      language: "ar",
+      responseText: "Response text here...",
       modelUsed: "gemini-3.5-flash-lite",
       createdBy: ALICE_UID,
       createdAt: now,
@@ -397,3 +410,131 @@ test("6. Error reports & AI cache permissions", async () => {
   await assertSucceeds(bobDb.collection("aiCache").doc("a".repeat(64)).get());
   await assertFails(bobDb.collection("aiCache").get());
 });
+
+test("7. activeVersion chunk gating: pre-activation v2 denied & old v1 revoked after v2 activation", async () => {
+  const claimAdminDb = testEnv
+    .authenticatedContext("claims_admin_1", { admin: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Publish v1 active
+  await assertSucceeds(
+    claimAdminDb.collection("qbankPacks").doc("yemen_pharmacology_v1").set(buildPackPayload({ createdBy: "claims_admin_1", reviewedBy: "claims_admin_1" }))
+  );
+  await assertSucceeds(
+    claimAdminDb.collection("qbankPackStatuses").doc("yemen_pharmacology_v1").set(buildStatusPayload({ reviewedBy: "claims_admin_1" }))
+  );
+  await assertSucceeds(
+    claimAdminDb
+      .collection("qbankPacks").doc("yemen_pharmacology_v1")
+      .collection("versions").doc("v1").collection("chunks").doc("c000")
+      .set(buildChunkPayload({ createdBy: "claims_admin_1" }))
+  );
+
+  // Phase 1 of v2 upgrade: write v2 chunk BEFORE flipping activeVersion
+  await assertSucceeds(
+    claimAdminDb
+      .collection("qbankPacks").doc("yemen_pharmacology_v1")
+      .collection("versions").doc("v2").collection("chunks").doc("c000")
+      .set(buildChunkPayload({ packVersion: 2, createdBy: "claims_admin_1" }))
+  );
+
+  // Learner CANNOT read pre-activation v2 chunk while activeVersion == 1
+  await assertFails(
+    aliceDb
+      .collection("qbankPacks").doc("yemen_pharmacology_v1")
+      .collection("versions").doc("v2").collection("chunks").doc("c000")
+      .get()
+  );
+
+  // Phase 2: activate v2 atomically
+  await assertSucceeds(
+    claimAdminDb.collection("qbankPacks").doc("yemen_pharmacology_v1").update({
+      packVersion: 2,
+      statusRevision: 2,
+      reviewedBy: "claims_admin_1",
+      reviewedAt: now,
+      reviewNotes: "Activated v2 pack after review.",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    claimAdminDb.collection("qbankPackStatuses").doc("yemen_pharmacology_v1").update({
+      activeVersion: 2,
+      status: "APPROVED",
+      statusRevision: 2,
+      reviewedBy: "claims_admin_1",
+      reviewedAt: now,
+      reviewNotes: "Activated v2 pack after review.",
+      updatedAt: now,
+    })
+  );
+
+  // Learner CAN read v2 now, and old v1 chunk is immediately revoked
+  await assertSucceeds(
+    aliceDb
+      .collection("qbankPacks").doc("yemen_pharmacology_v1")
+      .collection("versions").doc("v2").collection("chunks").doc("c000")
+      .get()
+  );
+  await assertFails(
+    aliceDb
+      .collection("qbankPacks").doc("yemen_pharmacology_v1")
+      .collection("versions").doc("v1").collection("chunks").doc("c000")
+      .get()
+  );
+});
+
+test("8. Server-enforced daily AI quota & FSRS syncState isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Dr. Alice",
+      role: "CANDIDATE",
+      selectedTrack: "YEMEN_SANAA",
+      preferredLang: "ar",
+      answeredCount: 5,
+      correctCount: 4,
+      fsrsDueCount: 1,
+      streakDays: 2,
+      proPlan: "FREE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const quotaRef = aliceDb.collection("users").doc(ALICE_UID).collection("quotas").doc("2026-12-25");
+  await assertSucceeds(quotaRef.set({ userId: ALICE_UID, dayKey: "2026-12-25", count: 1, updatedAt: now }));
+  await assertSucceeds(quotaRef.update({ count: 2, updatedAt: now }));
+  // Cannot jump or reset or delete quota
+  await assertFails(quotaRef.update({ count: 1, updatedAt: now }));
+  await assertFails(quotaRef.delete());
+
+  // Increment to cap 5 -> 6 fails for FREE user
+  await assertSucceeds(quotaRef.update({ count: 3, updatedAt: now }));
+  await assertSucceeds(quotaRef.update({ count: 4, updatedAt: now }));
+  await assertSucceeds(quotaRef.update({ count: 5, updatedAt: now }));
+  await assertFails(quotaRef.update({ count: 6, updatedAt: now }));
+
+  // FSRS syncState snapshot isolation
+  const syncRef = aliceDb.collection("users").doc(ALICE_UID).collection("syncState").doc("fsrs_snapshot");
+  await assertSucceeds(
+    syncRef.set({
+      userId: ALICE_UID,
+      schemaVersion: 1,
+      cardsJson: '[{"q":"PHARM-001","s":12.4,"d":4.1}]',
+      calcJson: "[]",
+      attemptsJson: "[]",
+      cardCount: 1,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(syncRef.get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("syncState").doc("fsrs_snapshot").get());
+});
+

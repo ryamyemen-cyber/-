@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.example.domain.AcademicSubject
 import com.example.domain.BilingualText
+import com.example.domain.ContentProvenanceTier
 import com.example.domain.ContentReviewStatus
 import com.example.domain.FipCluster
 import com.example.domain.QBankPackEngine
@@ -42,7 +43,7 @@ data class QuestionEntity(
     val verificationStatus: String = ContentReviewStatus.APPROVED,
     val packId: String = "starter_core_v1",
     val packVersion: Int = 1,
-    val reviewedBy: String = "system_verified_seed",
+    val reviewedBy: String = "curated_clinical_seed",
     val reviewNotes: String = "",
     // Room v3 columns supporting 2..N bilingual options, drug detail cards, source, hints, typoAlert & FSRS update badges
     val optionsJson: String = "",
@@ -53,7 +54,9 @@ data class QuestionEntity(
     val cardsJson: String = "",
     val contentSha256: String = "",
     val updatedScientificBadge: String = "",
-    val customDoorId: String = ""
+    val customDoorId: String = "",
+    // Room v4 column: explicit content provenance tier
+    val provenanceTier: String = ContentProvenanceTier.CURATED_CLINICAL_SEED
 ) {
     fun toDomain(): QuestionItem {
         val distractors = buildMap<String, BilingualText> {
@@ -106,7 +109,8 @@ data class QuestionEntity(
             typoAlert = typoAlert,
             cards = parsedCards,
             updatedScientificBadge = updatedScientificBadge,
-            customDoorId = customDoorId
+            customDoorId = customDoorId,
+            provenanceTier = provenanceTier
         )
     }
 
@@ -115,14 +119,15 @@ data class QuestionEntity(
             q: QuestionItem,
             packId: String = "starter_core_v1",
             packVersion: Int = 1,
-            reviewedBy: String = "system_verified_seed",
+            reviewedBy: String = "curated_clinical_seed",
             reviewNotes: String = "",
-            updatedScientificBadge: String = q.updatedScientificBadge
+            updatedScientificBadge: String = q.updatedScientificBadge,
+            provenanceTier: String = q.provenanceTier
         ): QuestionEntity {
             val opts = q.resolvedOptions()
             val optJson = QBankPackEngine.serializeOptionsJson(opts)
             val cardJson = QBankPackEngine.serializeCardsJson(q.cards)
-            val qHash = QBankPackEngine.sha256Hex("${q.stemEn}|${q.correctKey}|$optJson|${q.rationaleCorrectEn}")
+            val qHash = QBankPackEngine.computePackChecksum(listOf(q))
             return QuestionEntity(
                 id = q.id,
                 subjectId = q.subject.id,
@@ -164,7 +169,8 @@ data class QuestionEntity(
                 cardsJson = cardJson,
                 contentSha256 = qHash,
                 updatedScientificBadge = updatedScientificBadge,
-                customDoorId = q.customDoorId
+                customDoorId = q.customDoorId,
+                provenanceTier = provenanceTier
             )
         }
     }

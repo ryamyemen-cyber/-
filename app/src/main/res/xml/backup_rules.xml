@@ -1,13 +1,6 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Implicitly excludes all other files (including Firebase Auth/AppCheck SharedPreferences and SQLite WAL/SHM journals) -->
+    <include domain="database" path="pharmapath_offline_v1.db" />
+    <include domain="file" path="datastore/pharmapath_prefs.preferences_pb" />
 </full-backup-content>

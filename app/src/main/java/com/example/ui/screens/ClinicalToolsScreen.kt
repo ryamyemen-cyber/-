@@ -157,7 +157,20 @@ private fun DrugMonographsAndDdiTab(isArabic: Boolean) {
         item {
             Card(modifier = Modifier.fillMaxWidth().testTag("ddi_checker_card"), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(bi(isArabic, "فاحص التداخلات الدوائية أوفلاين (DDI)", "Offline DDI Checker"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(bi(isArabic, "فاحص التداخلات الدوائية أوفلاين (${ddiProvider.curatedPairCount} زوجاً منتقى)", "Offline DDI Checker (${ddiProvider.curatedPairCount} Curated Pairs)"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = WarningAmberContainer.copy(alpha = 0.85f),
+                        modifier = Modifier.fillMaxWidth().testTag("ddi_scope_warning_banner")
+                    ) {
+                        Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = bi(isArabic, ddiProvider.scopeNoticeAr, ddiProvider.scopeNoticeEn),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = ddiDrugA, onValueChange = { ddiDrugA = it }, label = { Text(bi(isArabic, "الدواء 1", "Drug 1")) }, modifier = Modifier.weight(1f).testTag("ddi_drug_1_input"), singleLine = true)
                         OutlinedTextField(value = ddiDrugB, onValueChange = { ddiDrugB = it }, label = { Text(bi(isArabic, "الدواء 2", "Drug 2")) }, modifier = Modifier.weight(1f).testTag("ddi_drug_2_input"), singleLine = true)
@@ -174,7 +187,7 @@ private fun DrugMonographsAndDdiTab(isArabic: Boolean) {
                             }
                         }
                     } else {
-                        Text(bi(isArabic, "لم يُرصد تداخل مصنف. جرّب: Sildenafil + Nitroglycerin أو Clopidogrel + Omeprazole.", "No flagged pair found. Try Sildenafil + Nitroglycerin."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(bi(isArabic, "غير مدرج ضمن القائمة المحلية المنتقاة (${ddiProvider.curatedPairCount} زوجاً) — لا يعني ذلك انعدام التداخل، راجع مرجعاً شاملاً. جرّب: Sildenafil + Nitroglycerin أو Methotrexate + Ibuprofen.", "Not matched in the ${ddiProvider.curatedPairCount}-pair offline set — absence does NOT rule out an interaction. Try Sildenafil + Nitroglycerin or Methotrexate + Ibuprofen."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

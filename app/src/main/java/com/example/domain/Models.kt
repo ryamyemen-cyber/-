@@ -423,6 +423,13 @@ data class QuestionDetailCard(
     val field3: String = ""
 )
 
+object ContentProvenanceTier {
+    const val HUMAN_VERIFIED = "HUMAN_VERIFIED"
+    const val CURATED_CLINICAL_SEED = "CURATED_CLINICAL_SEED"
+    const val LEGACY_UNAUDITED_IMPORT = "LEGACY_UNAUDITED_IMPORT"
+    const val USER_AUTHORED = "USER_AUTHORED"
+}
+
 data class QuestionItem(
     val id: String,
     val subject: AcademicSubject,
@@ -453,7 +460,8 @@ data class QuestionItem(
     val typoAlert: String = "",
     val cards: List<QuestionDetailCard> = emptyList(),
     val updatedScientificBadge: String = "",
-    val customDoorId: String = ""
+    val customDoorId: String = "",
+    val provenanceTier: String = ContentProvenanceTier.CURATED_CLINICAL_SEED
 ) {
     fun resolvedOptions(): List<QuestionOption> {
         if (options.isNotEmpty()) return options

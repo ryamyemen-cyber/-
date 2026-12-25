@@ -209,6 +209,7 @@ object QBankPackEngine {
             if (q.source.isNotBlank()) sb.append(",\"source\":${jsonString(q.source)}")
             if (q.hintAr.isNotBlank()) sb.append(",\"hint\":${jsonString(q.hintAr)}")
             if (q.typoAlert.isNotBlank()) sb.append(",\"typo_alert\":${jsonString(q.typoAlert)}")
+            if (q.cards.isNotEmpty()) sb.append(",\"cards\":${serializeCardsJson(q.cards)}")
             if (q.customDoorId.isNotBlank()) sb.append(",\"custom_door_id\":${jsonString(q.customDoorId)}")
             sb.append('}')
         }
@@ -290,7 +291,12 @@ object QBankPackEngine {
             }
             report.validQuestions.forEach { q ->
                 seenIds.add(q.id)
-                reassembled.add(q.copy(verificationStatus = ContentReviewStatus.APPROVED))
+                reassembled.add(
+                    q.copy(
+                        verificationStatus = ContentReviewStatus.APPROVED,
+                        provenanceTier = ContentProvenanceTier.HUMAN_VERIFIED
+                    )
+                )
             }
         }
 
@@ -447,12 +453,16 @@ object QBankPackEngine {
                 return@forEachIndexed
             }
 
+            val rawSummary = (obj["summary"] as? String)?.trim().orEmpty()
+            val summaryIsArabic = rawSummary.isNotBlank() && Regex("[\\u0600-\\u06FF]").containsMatchIn(rawSummary)
             val stemEn = ((obj["stem_en"] as? String) ?: (obj["en"] as? String))?.trim().orEmpty()
             val stemAr = ((obj["stem_ar_summary"] as? String) ?: (obj["ar"] as? String))?.trim().orEmpty()
-            val rationaleEn = ((obj["rationale_correct_en"] as? String) ?: (obj["summary"] as? String))?.trim().orEmpty()
-            val rationaleAr = ((obj["rationale_correct_ar"] as? String) ?: (obj["summary"] as? String))?.trim().orEmpty()
+            var rationaleEn = (obj["rationale_correct_en"] as? String)?.trim().orEmpty()
+                .ifBlank { if (!summaryIsArabic) rawSummary else "" }
+            var rationaleAr = (obj["rationale_correct_ar"] as? String)?.trim().orEmpty()
+                .ifBlank { if (summaryIsArabic) rawSummary else "" }
             val source = (obj["source"] as? String)?.trim().orEmpty()
-            val citation = ((obj["reference_citation"] as? String) ?: source)?.trim().orEmpty()
+            val citation = ((obj["reference_citation"] as? String) ?: source).trim()
 
             if (stemEn.length < 5 && stemAr.length < 5) {
                 errors.add("Item $id: missing or too short 'stem_en'.")
@@ -505,6 +515,15 @@ object QBankPackEngine {
                     }
                     if (correctKey.isBlank()) {
                         errors.add("Item $id: valid 'correct_key' or 'correctIndex' is required.")
+                    } else {
+                        val corrOpt = parsedOptions.firstOrNull { it.key.equals(correctKey, ignoreCase = true) }
+                        if (rationaleEn.isBlank() && corrOpt != null) {
+                            val optEnSafe = corrOpt.en.takeIf { it.isNotBlank() && !Regex("[\\u0600-\\u06FF]").containsMatchIn(it) }
+                            rationaleEn = if (optEnSafe != null) "Keyed answer: $correctKey ($optEnSafe)" else "Keyed answer: Option $correctKey"
+                        }
+                        if (rationaleAr.isBlank() && corrOpt != null) {
+                            rationaleAr = "الإجابة المسجلة ($correctKey): ${corrOpt.ar.ifBlank { corrOpt.en }}"
+                        }
                     }
                 }
                 else -> {
@@ -536,12 +555,12 @@ object QBankPackEngine {
                 QuestionDetailCard(
                     name = (c["name"] as? String).orEmpty(),
                     isCorrect = (c["isCorrect"] as? Boolean) ?: false,
-                    field1Label = (c["field1Label"] as? String).orEmpty(),
-                    field1 = (c["field1"] as? String).orEmpty(),
-                    field2Label = (c["field2Label"] as? String).orEmpty(),
-                    field2 = (c["field2"] as? String).orEmpty(),
-                    field3Label = (c["field3Label"] as? String).orEmpty(),
-                    field3 = (c["field3"] as? String).orEmpty()
+                    field1Label = ((c["f1l"] as? String) ?: (c["field1Label"] as? String)).orEmpty(),
+                    field1 = ((c["f1"] as? String) ?: (c["field1"] as? String)).orEmpty(),
+                    field2Label = ((c["f2l"] as? String) ?: (c["field2Label"] as? String)).orEmpty(),
+                    field2 = ((c["f2"] as? String) ?: (c["field2"] as? String)).orEmpty(),
+                    field3Label = ((c["f3l"] as? String) ?: (c["field3Label"] as? String)).orEmpty(),
+                    field3 = ((c["f3"] as? String) ?: (c["field3"] as? String)).orEmpty()
                 )
             }.orEmpty()
 
@@ -581,7 +600,8 @@ object QBankPackEngine {
                     hintAr = (obj["hint"] as? String).orEmpty(),
                     typoAlert = ((obj["typo_alert"] as? String) ?: (obj["typoAlert"] as? String)).orEmpty(),
                     cards = cardsList,
-                    customDoorId = (obj["custom_door_id"] as? String).orEmpty()
+                    customDoorId = (obj["custom_door_id"] as? String).orEmpty(),
+                    provenanceTier = ContentProvenanceTier.LEGACY_UNAUDITED_IMPORT
                 )
             )
         }
@@ -610,7 +630,7 @@ object QBankPackEngine {
         }
     }
 
-    private fun jsonString(value: String): String {
+    internal fun jsonString(value: String): String {
         val sb = StringBuilder(value.length + 2)
         sb.append('"')
         for (c in value) {

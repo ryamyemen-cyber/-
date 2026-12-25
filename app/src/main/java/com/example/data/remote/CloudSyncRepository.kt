@@ -2,10 +2,15 @@ package com.example.data.remote
 
 import android.content.Context
 import com.example.R
+import com.example.config.FeatureFlags
+import com.example.data.local.CalcAccuracyEntity
+import com.example.data.local.ExamAttemptEntity
+import com.example.data.local.FsrsCardEntity
 import com.example.domain.ContentReviewStatus
 import com.example.domain.QBankPackChunk
 import com.example.domain.QBankPackEngine
 import com.example.domain.QBankPackMetadata
+import com.example.domain.StudySyncCodec
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -14,6 +19,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -41,13 +49,19 @@ class CloudSyncRepository(
     }
 
     /**
-     * Checks whether the signed-in user holds a verified /admins/{uid} document OR founder email claim.
+     * Checks whether the signed-in user holds a Firebase Custom Claim (admin == true),
+     * a verified /admins/{uid} document, or the SHA-256 matched verified founder email.
      */
     suspend fun checkIsCloudAdmin(): Boolean {
         val user = auth.currentUser ?: return false
-        if (user.email.equals("maaa-90000@hotmail.com", ignoreCase = true) && user.isEmailVerified) {
+        if (FeatureFlags.isBootstrapAdminEmail(user.email) && user.isEmailVerified) {
             return true
         }
+        val hasCustomClaim = runCatching {
+            val token = user.getIdToken(false).await()
+            token.claims["admin"] == true
+        }.getOrDefault(false)
+        if (hasCustomClaim) return true
         return runCatching {
             db.collection("admins").document(user.uid).get().await().exists()
         }.getOrDefault(false)
@@ -147,6 +161,66 @@ class CloudSyncRepository(
         }
     }
 
+    suspend fun pullStudySyncSnapshot(): Result<StudySyncSnapshotDoc?> {
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("Not authenticated"))
+        val path = "users/$uid/syncState/fsrs_snapshot"
+        return try {
+            val snap = db.collection("users").document(uid)
+                .collection("syncState").document("fsrs_snapshot")
+                .get().await()
+            if (!snap.exists()) {
+                Result.success(null)
+            } else {
+                Result.success(
+                    snap.toObject(
+                        StudySyncSnapshotDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pushStudySyncSnapshot(
+        cards: List<FsrsCardEntity>,
+        calcs: List<CalcAccuracyEntity>,
+        attempts: List<ExamAttemptEntity>
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("Not authenticated"))
+        val path = "users/$uid/syncState/fsrs_snapshot"
+        return try {
+            val cardsJson = StudySyncCodec.encodeFsrsCardsJson(cards)
+            val calcJson = StudySyncCodec.encodeCalcAccuracyJson(calcs)
+            val attemptsJson = StudySyncCodec.encodeExamAttemptsJson(attempts)
+            val payload = mapOf(
+                "userId" to uid,
+                "schemaVersion" to StudySyncCodec.SNAPSHOT_SCHEMA_VERSION,
+                "cardsJson" to cardsJson,
+                "calcJson" to calcJson,
+                "attemptsJson" to attemptsJson,
+                "cardCount" to cards.size.coerceIn(0, 10000).toLong(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(uid)
+                .collection("syncState").document("fsrs_snapshot")
+                .set(payload)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun submitErrorReport(
         questionId: String,
         reportType: String,
@@ -235,6 +309,7 @@ class CloudSyncRepository(
                 .document(versionKey)
                 .collection("chunks")
                 .whereEqualTo("packStatus", ContentReviewStatus.APPROVED)
+                .whereEqualTo("packVersion", packVersion)
                 .limit(80)
                 .get()
                 .await()
@@ -497,6 +572,61 @@ class CloudSyncRepository(
         }
     }
 
+    private fun todayQuotaKey(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    suspend fun fetchTodayAiQuotaCount(): Int? {
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return null
+        val dayKey = todayQuotaKey()
+        return runCatching {
+            val snap = db.collection("users").document(uid)
+                .collection("quotas").document(dayKey)
+                .get().await()
+            if (snap.exists()) (snap.getLong("count") ?: 0L).toInt() else 0
+        }.getOrNull()
+    }
+
+    /**
+     * Atomically reserves 1 daily AI query on Firestore /users/{uid}/quotas/{yyyy-MM-dd}.
+     * Enforced server-side by firestore.rules (5/day FREE, 50/day Pro).
+     */
+    suspend fun consumeDailyAiQuota(isPro: Boolean): Result<Int> {
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("Not authenticated"))
+        val dayKey = todayQuotaKey()
+        val cap = if (isPro) FeatureFlags.PRO_DAILY_AI_LIMIT else FeatureFlags.FREE_DAILY_AI_LIMIT
+        val quotaRef = db.collection("users").document(uid).collection("quotas").document(dayKey)
+        val path = "users/$uid/quotas/$dayKey"
+        return try {
+            val nextCount = db.runTransaction { tx ->
+                val snap = tx.get(quotaRef)
+                val current = if (snap.exists()) (snap.getLong("count") ?: 0L).toInt() else 0
+                if (current >= cap) {
+                    throw IllegalStateException("DAILY_AI_QUOTA_EXCEEDED:$current:$cap")
+                }
+                val next = current + 1
+                val payload = mapOf(
+                    "userId" to uid,
+                    "dayKey" to dayKey,
+                    "count" to next,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (snap.exists()) {
+                    tx.update(quotaRef, payload)
+                } else {
+                    tx.set(quotaRef, payload)
+                }
+                next
+            }.await()
+            Result.success(nextCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun getSharedAiCache(cacheKey: String): AiCacheDoc? {
         if (auth.currentUser?.uid.isNullOrBlank()) return null
         val path = "aiCache/$cacheKey"
@@ -522,11 +652,16 @@ class CloudSyncRepository(
         modelUsed: String
     ) {
         val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        val cleanQId = questionId.trim().take(64)
+        val allowedIntents = setOf("mcq_explain_fast", "mcq_explain_deep", "mcq_distractors")
+        if (cleanQId == "GENERAL" || !cleanQId.matches(Regex("^[a-zA-Z0-9_\\-]{3,64}$")) || intent !in allowedIntents) {
+            return
+        }
         val path = "aiCache/$cacheKey"
         try {
             val payload = mapOf(
-                "questionId" to questionId.take(64).ifBlank { "GENERAL" },
-                "intent" to intent.take(120).ifBlank { "explain" },
+                "questionId" to cleanQId,
+                "intent" to intent,
                 "language" to if (language == "en") "en" else "ar",
                 "responseText" to responseText.take(6000),
                 "modelUsed" to modelUsed.take(64),

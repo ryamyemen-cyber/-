@@ -34,11 +34,12 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         ('email_verified' in request.auth.token &&
          request.auth.token.email_verified == true &&
          'email' in request.auth.token &&
-         request.auth.token.email == 'maaa-90000@hotmail.com')
+         hashing.sha256(request.auth.token.email.lower()).toHexString().lower() == '8fea21b9b789d5346d16224e42270b1d86e8a38dd7515aaf9fa1905f72ceecb2')
       );
     }
 
@@ -60,6 +61,39 @@ service cloud.firestore {
              (!('mistakeIds' in data) || (data.mistakeIds is list && data.mistakeIds.size() <= 200 && (data.mistakeIds.size() == 0 || data.mistakeIds[0] is string))) &&
              (!('bookmarkedIds' in data) || (data.bookmarkedIds is list && data.bookmarkedIds.size() <= 200 && (data.bookmarkedIds.size() == 0 || data.bookmarkedIds[0] is string))) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function maxDailyAiQuota(userId) {
+      return (exists(/databases/$(database)/documents/users/$(userId)) &&
+              get(/databases/$(database)/documents/users/$(userId)).data.proPlan != 'FREE' &&
+              (!('proExpiresAtEpoch' in get(/databases/$(database)/documents/users/$(userId)).data) ||
+               get(/databases/$(database)/documents/users/$(userId)).data.proExpiresAtEpoch == 0 ||
+               get(/databases/$(database)/documents/users/$(userId)).data.proExpiresAtEpoch > request.time.toMillis()))
+        ? 50 : 5;
+    }
+
+    function isValidDayKey(dayKey) {
+      return dayKey is string && dayKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidAiQuota(data, userId, dayKey) {
+      return data.userId == userId &&
+             data.dayKey == dayKey &&
+             data.count is int &&
+             data.count >= 1 &&
+             data.count <= maxDailyAiQuota(userId) &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidSyncSnapshot(data, userId) {
+      return data.userId == userId &&
+             data.schemaVersion is int && data.schemaVersion == 1 &&
+             data.cardsJson is string && data.cardsJson.size() <= 450000 &&
+             data.calcJson is string && data.calcJson.size() <= 20000 &&
+             data.attemptsJson is string && data.attemptsJson.size() <= 60000 &&
+             data.cardCount is int && data.cardCount >= 0 && data.cardCount <= 10000 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -86,8 +120,10 @@ service cloud.firestore {
     }
 
     function isValidAiCacheEntry(data) {
-      return data.questionId is string && data.questionId.size() >= 1 && data.questionId.size() <= 64 &&
-             data.intent is string && data.intent.size() >= 1 && data.intent.size() <= 120 &&
+      return data.questionId is string &&
+             data.questionId != 'GENERAL' &&
+             data.questionId.matches('^[a-zA-Z0-9_\\-]{3,64}$') &&
+             data.intent in ['mcq_explain_fast', 'mcq_explain_deep', 'mcq_distractors'] &&
              data.language in ['ar', 'en'] &&
              data.responseText is string && data.responseText.size() >= 5 && data.responseText.size() <= 6000 &&
              data.modelUsed is string && data.modelUsed.size() >= 2 && data.modelUsed.size() <= 64 &&
@@ -154,10 +190,13 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    function isPackActiveAndApproved(packId) {
-      return get(/databases/$(database)/documents/qbankPacks/$(packId)).data.status == 'APPROVED' &&
-             (!exists(/databases/$(database)/documents/qbankPackStatuses/$(packId)) ||
-              get(/databases/$(database)/documents/qbankPackStatuses/$(packId)).data.status == 'APPROVED');
+    function isPackActiveVersionAndApproved(packId, versionId) {
+      return exists(/databases/$(database)/documents/qbankPacks/$(packId)) &&
+             exists(/databases/$(database)/documents/qbankPackStatuses/$(packId)) &&
+             get(/databases/$(database)/documents/qbankPacks/$(packId)).data.status == 'APPROVED' &&
+             get(/databases/$(database)/documents/qbankPackStatuses/$(packId)).data.status == 'APPROVED' &&
+             ('v' + string(get(/databases/$(database)/documents/qbankPackStatuses/$(packId)).data.activeVersion)) == versionId &&
+             ('v' + string(get(/databases/$(database)/documents/qbankPacks/$(packId)).data.packVersion)) == versionId;
     }
 
     // --- Admin Registry (Read own status only; immutable from client) ---
@@ -218,6 +257,38 @@ service cloud.firestore {
                        );
 
       allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- 1B. Server-Enforced Daily AI Usage Quota (/users/{userId}/quotas/{dayKey}) ---
+      match /quotas/{dayKey} {
+        allow get: if isValidId(userId) && isValidDayKey(dayKey) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId) && isValidDayKey(dayKey) && isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'dayKey', 'count', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'dayKey', 'count', 'updatedAt']) &&
+                         incoming().count == 1 &&
+                         isValidAiQuota(incoming(), userId, dayKey);
+        allow update: if isValidId(userId) && isValidDayKey(dayKey) && isOwner(userId) &&
+                         incoming().keys().hasOnly(['userId', 'dayKey', 'count', 'updatedAt']) &&
+                         incoming().count == existing().count + 1 &&
+                         isValidAiQuota(incoming(), userId, dayKey);
+        allow delete: if false;
+      }
+
+      // --- 1C. Full FSRS-6 & Study State Snapshot Sync (/users/{userId}/syncState/{docId}) ---
+      match /syncState/{docId} {
+        allow get, list: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow create, update: if isValidId(userId) && isValidId(docId) && isOwner(userId) &&
+                                 incoming().keys().hasAll([
+                                   'userId', 'schemaVersion', 'cardsJson', 'calcJson',
+                                   'attemptsJson', 'cardCount', 'updatedAt'
+                                 ]) &&
+                                 incoming().keys().hasOnly([
+                                   'userId', 'schemaVersion', 'cardsJson', 'calcJson',
+                                   'attemptsJson', 'cardCount', 'updatedAt'
+                                 ]) &&
+                                 isValidSyncSnapshot(incoming(), userId);
+        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+      }
     }
 
     // --- 2. Collaborative Scientific Error & AI Flag Reports (/errorReports/{reportId}) ---
@@ -295,7 +366,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(voucherId);
     }
 
-    // --- 4. Shared Semantic AI Cache (/aiCache/{cacheKey}) ---
+    // --- 4. Shared Canonical MCQ AI Cache (/aiCache/{cacheKey}) ---
     match /aiCache/{cacheKey} {
       allow get: if isSignedIn() && isValidId(cacheKey);
       allow list: if false;
@@ -398,14 +469,15 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(packId) && isValidId(versionId) && isValidId(chunkId) && (
                       isAdmin() || (
                         existing().packStatus == 'APPROVED' &&
-                        isPackActiveAndApproved(packId)
+                        ('v' + string(existing().packVersion)) == versionId &&
+                        isPackActiveVersionAndApproved(packId, versionId)
                       )
                     );
 
         allow list: if isSignedIn() && isValidId(packId) && isValidId(versionId) && (
                       isAdmin() || (
                         resource.data.packStatus == 'APPROVED' &&
-                        isPackActiveAndApproved(packId)
+                        isPackActiveVersionAndApproved(packId, versionId)
                       )
                     );
 

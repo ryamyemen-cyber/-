@@ -4,9 +4,9 @@ import android.content.Context
 import android.util.JsonReader
 import android.util.JsonToken
 import com.example.domain.AcademicSubject
+import com.example.domain.ContentProvenanceTier
 import com.example.domain.ContentReviewStatus
 import com.example.domain.FipCluster
-import com.example.domain.QBankPackEngine
 import com.example.domain.QuestionDetailCard
 import com.example.domain.QuestionItem
 import com.example.domain.QuestionOption
@@ -24,6 +24,7 @@ data class BundledAssetsParseResult(
 object AssetsQBankSeeder {
     private const val ASSET_FILE_NAME = "qbank_master_2363.json"
     private val LETTERS = listOf("A", "B", "C", "D", "E", "F", "G", "H", "I", "J")
+    private val ARABIC_SCRIPT_REGEX = Regex("[\\u0600-\\u06FF]")
 
     fun parseFromAssets(context: Context): BundledAssetsParseResult {
         val questions = ArrayList<QuestionEntity>(2400)
@@ -131,6 +132,27 @@ object AssetsQBankSeeder {
         }
         val safeIdx = correctIndex.coerceIn(0, options.lastIndex)
         val correctKey = options[safeIdx].key
+        val correctOptionEn = options[safeIdx].en.ifBlank { correctKey }
+        val correctOptionAr = options[safeIdx].ar.ifBlank { correctOptionEn }
+
+        val summaryIsArabic = summary.isNotBlank() && ARABIC_SCRIPT_REGEX.containsMatchIn(summary)
+        val safeOptionEn = correctOptionEn.takeIf { it.isNotBlank() && !ARABIC_SCRIPT_REGEX.containsMatchIn(it) }.orEmpty()
+        val safeSourceEn = source.takeIf { it.isNotBlank() && !ARABIC_SCRIPT_REGEX.containsMatchIn(it) }.orEmpty()
+        val cardDetailEn = cards.firstOrNull { it.isCorrect }?.let { c ->
+            listOf(c.name, c.field1, c.field2).filter { it.isNotBlank() && !ARABIC_SCRIPT_REGEX.containsMatchIn(it) }.joinToString(" · ")
+        }.orEmpty()
+        val optionLabelEn = if (safeOptionEn.isNotBlank()) "$correctKey ($safeOptionEn)" else "Option $correctKey"
+        val rationaleEn = when {
+            summary.isNotBlank() && !summaryIsArabic -> summary
+            cardDetailEn.isNotBlank() -> "Keyed answer: $optionLabelEn — $cardDetailEn"
+            safeSourceEn.isNotBlank() -> "Keyed answer: $optionLabelEn — Source: $safeSourceEn"
+            else -> "Keyed answer: $optionLabelEn"
+        }
+        val rationaleAr = when {
+            summaryIsArabic -> summary
+            summary.isNotBlank() -> "الإجابة المسجلة ($correctKey): $correctOptionAr — $summary"
+            else -> "الإجابة المسجلة ($correctKey): $correctOptionAr"
+        }
 
         val domainItem = QuestionItem(
             id = uid,
@@ -148,25 +170,27 @@ object AssetsQBankSeeder {
             optionC = options.getOrNull(2)?.en.orEmpty(),
             optionD = options.getOrNull(3)?.en.orEmpty(),
             correctKey = correctKey,
-            rationaleCorrectEn = summary.ifBlank { "Verified correct option: ${options[safeIdx].en}" },
-            rationaleCorrectAr = summary.ifBlank { "الإجابة المعتمدة: ${options[safeIdx].ar.ifBlank { options[safeIdx].en }}" },
+            rationaleCorrectEn = rationaleEn,
+            rationaleCorrectAr = rationaleAr,
             evidenceQuote = "",
-            referenceCitation = source.ifBlank { "Al-Adham Pharma Master Bank" },
+            referenceCitation = source.ifBlank { "Al-Adham Pharma Legacy Archive" },
             verificationStatus = ContentReviewStatus.APPROVED,
             options = options,
             displayNumber = displayNumber,
             source = source,
             hintAr = hint,
             typoAlert = typoAlert,
-            cards = cards
+            cards = cards,
+            provenanceTier = ContentProvenanceTier.LEGACY_UNAUDITED_IMPORT
         )
 
         return QuestionEntity.fromDomain(
             q = domainItem,
             packId = "adham_master_2363_v1",
             packVersion = 1,
-            reviewedBy = "system_verified_seed",
-            reviewNotes = "Pre-bundled verified Al-Adham Pharma master bank"
+            reviewedBy = "bundled_asset_import",
+            reviewNotes = "Bundled offline archive — structural checks passed; clinical peer review ongoing",
+            provenanceTier = ContentProvenanceTier.LEGACY_UNAUDITED_IMPORT
         )
     }
 
