@@ -1,0 +1,6 @@
+{
+  "name": "PharmaPath",
+  "description": "Offline-First Pharmacy Education, Licensure Exam Prep (Yemen, GCC & Global), Calculations Lab, FSRS-6 & Clinical Companion",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

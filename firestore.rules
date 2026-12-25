@@ -1,0 +1,398 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default Deny All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSha256(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[0-9a-fA-F]{64}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        ('email_verified' in request.auth.token &&
+         request.auth.token.email_verified == true &&
+         'email' in request.auth.token &&
+         request.auth.token.email == 'maaa-90000@hotmail.com')
+      );
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProgress(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.role in ['STUDENT', 'INTERN', 'CANDIDATE', 'PHARMACIST'] &&
+             data.selectedTrack is string && data.selectedTrack.size() >= 2 && data.selectedTrack.size() <= 40 &&
+             data.preferredLang in ['ar', 'en'] &&
+             data.answeredCount is int && data.answeredCount >= 0 && data.answeredCount <= 1000000 &&
+             data.correctCount is int && data.correctCount >= 0 && data.correctCount <= data.answeredCount &&
+             data.fsrsDueCount is int && data.fsrsDueCount >= 0 && data.fsrsDueCount <= 100000 &&
+             data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 10000 &&
+             data.proPlan in ['FREE', 'MONTHLY', 'EXAM_PASS_3M', 'ANNUAL'] &&
+             (!('targetExamDateEpoch' in data) || (data.targetExamDateEpoch is int && data.targetExamDateEpoch >= 0)) &&
+             (!('proExpiresAtEpoch' in data) || (data.proExpiresAtEpoch is int && data.proExpiresAtEpoch >= 0)) &&
+             (!('redeemedVoucherCode' in data) || (data.redeemedVoucherCode is string && data.redeemedVoucherCode.size() <= 64)) &&
+             (!('mistakeIds' in data) || (data.mistakeIds is list && data.mistakeIds.size() <= 200 && (data.mistakeIds.size() == 0 || data.mistakeIds[0] is string))) &&
+             (!('bookmarkedIds' in data) || (data.bookmarkedIds is list && data.bookmarkedIds.size() <= 200 && (data.bookmarkedIds.size() == 0 || data.bookmarkedIds[0] is string))) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidErrorReport(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.questionId is string && data.questionId.size() >= 1 && data.questionId.size() <= 64 &&
+             data.reportType in ['SCIENTIFIC_ERROR', 'AI_FLAG'] &&
+             data.details is string && data.details.size() >= 3 && data.details.size() <= 1000 &&
+             data.status in ['OPEN', 'QUARANTINED', 'RESOLVED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVoucher(data) {
+      return data.planType in ['MONTHLY', 'EXAM_PASS_3M', 'ANNUAL'] &&
+             data.durationDays is int && data.durationDays in [30, 90, 365] &&
+             data.status in ['ACTIVE', 'REDEEMED'] &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             (!('ambassadorCode' in data) || (data.ambassadorCode is string && data.ambassadorCode.size() <= 40)) &&
+             (!('redeemedBy' in data) || (data.redeemedBy is string && data.redeemedBy.size() >= 1 && data.redeemedBy.size() <= 128)) &&
+             (!('redeemedAt' in data) || (data.redeemedAt is timestamp && data.redeemedAt <= request.time)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAiCacheEntry(data) {
+      return data.questionId is string && data.questionId.size() >= 1 && data.questionId.size() <= 64 &&
+             data.intent is string && data.intent.size() >= 1 && data.intent.size() <= 120 &&
+             data.language in ['ar', 'en'] &&
+             data.responseText is string && data.responseText.size() >= 5 && data.responseText.size() <= 6000 &&
+             data.modelUsed is string && data.modelUsed.size() >= 2 && data.modelUsed.size() <= 64 &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidQBankPack(data, packId) {
+      return data.packId is string && data.packId == packId && isValidId(packId) &&
+             data.titleEn is string && data.titleEn.size() >= 3 && data.titleEn.size() <= 140 &&
+             data.titleAr is string && data.titleAr.size() >= 3 && data.titleAr.size() <= 140 &&
+             data.country is string && data.country.size() >= 2 && data.country.size() <= 40 &&
+             data.examTrack is string && data.examTrack.size() >= 2 && data.examTrack.size() <= 40 &&
+             data.specialty is string && data.specialty.size() >= 2 && data.specialty.size() <= 80 &&
+             data.topic is string && data.topic.size() >= 2 && data.topic.size() <= 100 &&
+             data.packVersion is int && data.packVersion >= 1 && data.packVersion <= 10000 &&
+             data.schemaVersion is int && data.schemaVersion == 1 &&
+             data.language in ['ar', 'en', 'bilingual'] &&
+             data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 2000 &&
+             data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 80 &&
+             data.status in ['DRAFT', 'PENDING_HUMAN_REVIEW', 'APPROVED', 'REJECTED', 'QUARANTINED'] &&
+             data.sourceLicenseSummary is string && data.sourceLicenseSummary.size() >= 5 && data.sourceLicenseSummary.size() <= 500 &&
+             isValidSha256(data.contentSha256) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+             (!('reviewedAt' in data) || (data.reviewedAt is timestamp && data.reviewedAt <= request.time)) &&
+             (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 1000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             // Mandatory human clinical review attestation when APPROVED, REJECTED, or QUARANTINED
+             (
+               !(data.status in ['APPROVED', 'REJECTED', 'QUARANTINED']) || (
+                 'reviewedBy' in data && data.reviewedBy == request.auth.uid &&
+                 'reviewedAt' in data && data.reviewedAt is timestamp && data.reviewedAt <= request.time &&
+                 'reviewNotes' in data && data.reviewNotes is string && data.reviewNotes.size() >= 5
+               )
+             );
+    }
+
+    function isValidQBankPackChunk(data, packId) {
+      return data.packId is string && data.packId == packId && isValidId(packId) &&
+             data.packVersion is int && data.packVersion >= 1 && data.packVersion <= 10000 &&
+             data.schemaVersion is int && data.schemaVersion == 1 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 80 &&
+             data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 100 &&
+             isValidSha256(data.chunkSha256) &&
+             data.questionsJson is string && data.questionsJson.size() >= 20 && data.questionsJson.size() <= 700000 &&
+             data.packStatus in ['DRAFT', 'PENDING_HUMAN_REVIEW', 'APPROVED', 'REJECTED', 'QUARANTINED'] &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Admin Registry (Read own status only; immutable from client) ---
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    // --- 1. Compact User Progress & Entitlements (/users/{userId}) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().proPlan == 'FREE' &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'role', 'selectedTrack', 'preferredLang',
+                         'answeredCount', 'correctCount', 'fsrsDueCount', 'streakDays',
+                         'proPlan', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'role', 'selectedTrack', 'preferredLang',
+                         'targetExamDateEpoch', 'answeredCount', 'correctCount', 'fsrsDueCount',
+                         'streakDays', 'proPlan', 'proExpiresAtEpoch', 'mistakeIds',
+                         'bookmarkedIds', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProgress(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProgress(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+                         isAdmin() ||
+                         // Action A: Standard Study Progress Sync (cannot self-upgrade proPlan)
+                         (
+                           isOwner(userId) &&
+                           incoming().proPlan == existing().proPlan &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'role', 'selectedTrack', 'preferredLang',
+                             'targetExamDateEpoch', 'answeredCount', 'correctCount',
+                             'fsrsDueCount', 'streakDays', 'mistakeIds', 'bookmarkedIds', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action B: Atomic Voucher Redemption Sync (verified via getAfter on /vouchers/{code})
+                         (
+                           isOwner(userId) &&
+                           'redeemedVoucherCode' in incoming() &&
+                           isValidId(incoming().redeemedVoucherCode) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'proPlan', 'proExpiresAtEpoch', 'redeemedVoucherCode', 'updatedAt'
+                           ]) &&
+                           existsAfter(/databases/$(database)/documents/vouchers/$(incoming().redeemedVoucherCode)) &&
+                           getAfter(/databases/$(database)/documents/vouchers/$(incoming().redeemedVoucherCode)).data.status == 'REDEEMED' &&
+                           getAfter(/databases/$(database)/documents/vouchers/$(incoming().redeemedVoucherCode)).data.redeemedBy == request.auth.uid &&
+                           getAfter(/databases/$(database)/documents/vouchers/$(incoming().redeemedVoucherCode)).data.planType == incoming().proPlan
+                         )
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // --- 2. Collaborative Scientific Error & AI Flag Reports (/errorReports/{reportId}) ---
+    match /errorReports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) &&
+                    (existing().userId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn() && (
+                    isAdmin() ||
+                    resource.data.userId == request.auth.uid
+                  );
+
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       incoming().keys().hasAll([
+                         'userId', 'questionId', 'reportType', 'details', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'questionId', 'reportType', 'details', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidErrorReport(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       isValidErrorReport(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().questionId == existing().questionId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isAdmin() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    // --- 3. Single-Use Pro Activation Vouchers (/vouchers/{voucherId}) ---
+    match /vouchers/{voucherId} {
+      // Exact code lookup allowed for signed-in users; listing strictly Admin only
+      allow get: if isSignedIn() && isValidId(voucherId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(voucherId) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().keys().hasAll([
+                         'planType', 'durationDays', 'status', 'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'planType', 'durationDays', 'ambassadorCode', 'status',
+                         'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidVoucher(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(voucherId) &&
+                       isValidVoucher(incoming()) &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().planType == existing().planType &&
+                       incoming().durationDays == existing().durationDays &&
+                       incoming().createdAt == existing().createdAt && (
+                         isAdmin() ||
+                         // Single-use redemption action with terminal state lock (ACTIVE -> REDEEMED)
+                         (
+                           existing().status == 'ACTIVE' &&
+                           incoming().status == 'REDEEMED' &&
+                           'redeemedBy' in incoming() &&
+                           incoming().redeemedBy == request.auth.uid &&
+                           'redeemedAt' in incoming() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'redeemedBy', 'redeemedAt', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidId(voucherId);
+    }
+
+    // --- 4. Shared Semantic AI Cache (/aiCache/{cacheKey}) ---
+    match /aiCache/{cacheKey} {
+      // Exact normalized key lookup only (no list scraping)
+      allow get: if isSignedIn() && isValidId(cacheKey);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(cacheKey) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'questionId', 'intent', 'language', 'responseText',
+                         'modelUsed', 'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'questionId', 'intent', 'language', 'responseText',
+                         'modelUsed', 'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAiCacheEntry(incoming());
+
+      allow update, delete: if isAdmin() && isValidId(cacheKey);
+    }
+
+    // --- 5. Human-Reviewed Cloud QBank Packs (/qbankPacks/{packId}) ---
+    match /qbankPacks/{packId} {
+      // Learners can read APPROVED packs ONLY; verified Admins can inspect all lifecycle states
+      allow get: if isSignedIn() && isValidId(packId) && (
+                    isAdmin() ||
+                    existing().status == 'APPROVED'
+                  );
+
+      allow list: if isSignedIn() && (
+                    isAdmin() ||
+                    resource.data.status == 'APPROVED'
+                  );
+
+      // Strictly verified Admin only; server enforces reviewedBy == request.auth.uid & reviewNotes >= 5 on APPROVED
+      allow create: if isAdmin() &&
+                       isValidId(packId) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'packId', 'titleEn', 'titleAr', 'country', 'examTrack', 'specialty', 'topic',
+                         'packVersion', 'schemaVersion', 'language', 'questionCount', 'chunkCount',
+                         'status', 'sourceLicenseSummary', 'contentSha256', 'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'packId', 'titleEn', 'titleAr', 'country', 'examTrack', 'specialty', 'topic',
+                         'packVersion', 'schemaVersion', 'language', 'questionCount', 'chunkCount',
+                         'status', 'sourceLicenseSummary', 'contentSha256', 'createdBy',
+                         'reviewedBy', 'reviewedAt', 'reviewNotes', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidQBankPack(incoming(), packId);
+
+      allow update: if isAdmin() &&
+                       isValidId(packId) &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().packId == existing().packId &&
+                       incoming().packVersion >= existing().packVersion &&
+                       incoming().keys().hasOnly([
+                         'packId', 'titleEn', 'titleAr', 'country', 'examTrack', 'specialty', 'topic',
+                         'packVersion', 'schemaVersion', 'language', 'questionCount', 'chunkCount',
+                         'status', 'sourceLicenseSummary', 'contentSha256', 'createdBy',
+                         'reviewedBy', 'reviewedAt', 'reviewNotes', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidQBankPack(incoming(), packId);
+
+      allow delete: if isAdmin() && isValidId(packId);
+
+      // --- 5B. Chunked Pack Payloads (/qbankPacks/{packId}/chunks/{chunkId}) ---
+      match /chunks/{chunkId} {
+        // Learners can ONLY read chunks belonging to an APPROVED parent pack AND marked APPROVED
+        allow get: if isSignedIn() && isValidId(packId) && isValidId(chunkId) && (
+                      isAdmin() || (
+                        existing().packStatus == 'APPROVED' &&
+                        get(/databases/$(database)/documents/qbankPacks/$(packId)).data.status == 'APPROVED'
+                      )
+                    );
+
+        allow list: if isSignedIn() && isValidId(packId) && (
+                      isAdmin() || (
+                        resource.data.packStatus == 'APPROVED' &&
+                        get(/databases/$(database)/documents/qbankPacks/$(packId)).data.status == 'APPROVED'
+                      )
+                    );
+
+        allow create: if isAdmin() &&
+                         isValidId(packId) &&
+                         isValidId(chunkId) &&
+                         incoming().createdBy == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'packId', 'packVersion', 'schemaVersion', 'chunkIndex', 'questionCount',
+                           'chunkSha256', 'questionsJson', 'packStatus', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'packId', 'packVersion', 'schemaVersion', 'chunkIndex', 'questionCount',
+                           'chunkSha256', 'questionsJson', 'packStatus', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidQBankPackChunk(incoming(), packId);
+
+        allow update: if isAdmin() &&
+                         isValidId(packId) &&
+                         isValidId(chunkId) &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().keys().hasOnly([
+                           'packId', 'packVersion', 'schemaVersion', 'chunkIndex', 'questionCount',
+                           'chunkSha256', 'questionsJson', 'packStatus', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidQBankPackChunk(incoming(), packId);
+
+        allow delete: if isAdmin() && isValidId(packId) && isValidId(chunkId);
+      }
+    }
+  }
+}
