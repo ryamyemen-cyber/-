@@ -77,7 +77,7 @@ jobs:
             echo "::error::Restored debug.keystore is empty."
             exit 1
           fi
-                    ACTUAL_SHA1="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/{print tolower($2); exit}' | tr -d ':')"
+        ACTUAL_SHA1="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/{print tolower($2); exit}' | tr -d ':')"
           ACTUAL_SHA256="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA256:/{print tolower($2); exit}' | tr -d ':')"
 
           EXPECTED_SHA1="6559f18ab7dbe69706a022c25e21adc728775468"
