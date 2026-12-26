@@ -77,8 +77,18 @@ jobs:
             echo "::error::Restored debug.keystore is empty."
             exit 1
           fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
-          echo "Fixed debug.keystore verified cleanly."
+                    ACTUAL_SHA1="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/{print tolower($2); exit}' | tr -d ':')"
+          ACTUAL_SHA256="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA256:/{print tolower($2); exit}' | tr -d ':')"
+
+          EXPECTED_SHA1="6559f18ab7dbe69706a022c25e21adc728775468"
+          EXPECTED_SHA256="5a92b91179da2fc6e305d0c77f8ac2b8f9ae5bfdc3172c48692d0fb87df7d377"
+
+          if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Restored keystore fingerprint does not match the approved new key."
+            exit 1
+          fi
+
+          echo "Verified: approved NEW debug keystore fingerprints match."
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
