@@ -20,4 +20,5 @@ app/google-services.json
 .android-preview/
 *-debug.log
 .baseline_backup/
-
+# Contains sensitive signing keystore data (do not push to public GitHub)
+/debug.keystore.base64
