@@ -21,3 +21,8 @@ app/google-services.json
 *-debug.log
 .baseline_backup/
 
+# Contains sensitive signing keystore data (do not push to public GitHub)
+/debug.keystore.base64
+
+# Prevent accidental commit of attached Firebase configs in AI Studio assets
+/public/assets/aistudio/google-services_*.json
